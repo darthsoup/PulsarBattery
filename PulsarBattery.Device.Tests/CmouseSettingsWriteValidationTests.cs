@@ -69,17 +69,17 @@ public sealed class CmouseSettingsWriteValidationTests
 
     public static TheoryData<DeviceSettings> InvalidChanges => new()
     {
-        new(PollingRateHz: 0),
-        new(PollingRateHz: 1500),
-        new(DebounceMs: -1),
-        new(DebounceMs: 16),
-        new(DpiStage: 0),
-        new(DpiStage: 7),
-        new(LodMm10: 8),
-        new(SleepSeconds: 20),
-        new(Dpi: 0),
-        new(Dpi: 801),
-        new(Dpi: 32_100),
+        new DeviceSettings(PollingRateHz: 0),
+        new DeviceSettings(PollingRateHz: 1500),
+        new DeviceSettings(DebounceMs: -1),
+        new DeviceSettings(DebounceMs: 16),
+        new DeviceSettings(DpiStage: 0),
+        new DeviceSettings(DpiStage: 7),
+        new DeviceSettings(LodMm10: 8),
+        new DeviceSettings(SleepSeconds: 20),
+        new DeviceSettings(Dpi: 0),
+        new DeviceSettings(Dpi: 801),
+        new DeviceSettings(Dpi: 32_100),
     };
 
     [Theory]
