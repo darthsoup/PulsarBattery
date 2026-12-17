@@ -19,3 +19,7 @@ updates:
       dotnet-minor-and-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # SemVer sorts this older dev build above the newer 2.5.0-beta.3.
+      - dependency-name: "H.NotifyIcon.WinUI"
+        versions: ["2.5.0-dev.2"]
