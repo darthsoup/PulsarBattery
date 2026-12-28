@@ -1,130 +1,126 @@
 <p align="center">
-  <img src="PulsarBattery/Assets/icon.png" alt="Pulsar Battery logo" width="128" height="128" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="PulsarBattery/Assets/LogoDark.png" />
+    <img src="PulsarBattery/Assets/LogoLight.png" alt="Pulsar Battery logo" width="96" height="96" />
+  </picture>
 </p>
 
 <h1 align="center">Pulsar Battery</h1>
 
-Pulsar Battery is a small Windows app that keeps an eye on the battery of your Pulsar wireless mouse. It sits in the system tray, shows the current charge, and warns you before the battery runs out. For newer mice it can also change the mouse settings, so no extra software is needed.
+Pulsar Battery is a small Windows app that keeps an eye on the battery of your Pulsar wireless mouse. It sits next to the clock, shows the current charge and warns you before the battery runs out. It can also change the settings of many mice, such as DPI and polling rate.
 
-![The Pulsar Battery dashboard showing the connected mouse, its charge level, a 24-hour battery trend and device details](screenshot.png)
+![The Pulsar Battery dashboard with the connected mouse, 62% charge, about 9 days left and the battery level of the last 7 days](screenshot.png)
 
 ## Features
 
-- Battery level, charging state and device info at a glance
-- Change mouse settings like DPI and polling rate directly from the app
-- Low-battery notifications based on fresh device readings
-- Optional battery alarm on all available audio outputs, including the test alarm
-- Tray icon showing the current battery percentage
-- Battery history with up to 500 readings, backup recovery and CSV export
-- Manual refresh from the dashboard or tray, plus keyboard navigation
-- Optional start with Windows
-- Available in English and German
+- **Battery at a glance**: charge, charging state and estimated time left on the dashboard, and the percentage in the tray icon.
+- **Low battery warnings**: a Windows notification and an alarm sound, with a second threshold for the moment you lock Windows. Each can be turned off. You can use your own sound and play it on all audio outputs at once.
+- **History**: charts of the last weeks and an export of all readings as CSV.
+- **Mouse settings**: DPI stages, polling rate and more, read from the mouse and written back to it.
+- Light and dark theme, English and German.
 
-## Supported Devices
+## Installation
 
-| Device or family | VID | PID matching | Protocol | Settings support |
-|---|---|---|---|---|
-| Pulsar cMouse V1.31 CID-87 family | `0x3710` | 50 candidate PIDs | 17-byte reports | Read and write (verified on X2 CrazyLight; other models enabled but unverified) |
-| X2 V1 | `0x25A7` | `0xFA7B` wired, `0xFA7C` dongle | 17-byte reports | Read and write (vendor-derived; not verified on matching hardware) |
-| X2 V3 eS | `0x3710` | `0x3406` wired, `0x5403` dongle | 64-byte feature reports | Read and write |
+You need Windows 11 (21H2 or newer) on an x64 PC.
 
-The cMouse entry is a snapshot of the devices listed by Pulsar cMouse V1.31, not a claim that every Pulsar mouse is supported. Several editions share the same underlying mouse and receiver, so Pulsar Battery identifies each device itself before applying settings rather than guessing from the USB PID alone.
+1. Download `PulsarBattery-win-x64.zip` from the [latest release](https://github.com/darthsoup/PulsarBattery/releases/latest) and unpack it.
+2. Run `PulsarBattery.exe`. It contains everything it needs; there is no setup program.
+3. Windows may show "Windows protected your PC", because the app is not signed. Choose **More info**, then **Run anyway**. To check the download first, compare the output of `Get-FileHash PulsarBattery-win-x64.zip` in PowerShell with `SHA256SUMS.txt` from the release.
 
-X2 V1 writes are marked `VendorDerived`, and the Mouse settings page displays an unverified-write warning. Protocol tests do not replace verification on matching hardware.
+### Start with Windows
 
-The `0x5403` "8K Dongle" is a shared Pulsar accessory (also used by the X3 family), so other mice paired to it may work as well. Devices speaking the 64-byte protocol get the full Mouse settings page, firmware version, and live polling rate. The X2 V3 eS protocol was reverse-engineered for this project since eS models have no official software.
+Turn on **Settings > Start with Windows**. The app then moves to `%LOCALAPPDATA%\Programs\PulsarBattery`, restarts from there, adds itself to the Start menu and runs in the background as soon as you sign in.
 
-## Build (Visual Studio)
+To update, run the new version and confirm that it replaces the installed one. If it does not ask, turn on the same switch. Your settings and history stay.
 
-Prereqs:
-- .NET 10 SDK (or a Visual Studio installation with .NET 10 support).
-- Visual Studio workload: "Desktop development with .NET".
-- Windows SDK 10.0.22000.0 or newer; Windows 11 21H2 or newer.
+To remove the app, turn the switch off, exit the app from its tray icon and delete these files and folders:
 
-Steps:
-1. Open `PulsarBattery.slnx`.
-2. Set configuration to `Debug` and platform to `x64`.
-3. Set `PulsarBattery` as the startup project, then run.
+- `%LOCALAPPDATA%\Programs\PulsarBattery`: the installed app
+- `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Pulsar Battery.lnk`: its entry in the Start menu
+- `%LOCALAPPDATA%\PulsarBattery`: your settings, history and other data
+- every folder in `%TEMP%\.net` whose name starts with `PulsarBattery`: unpacked program files, about 180 MB per version
 
-### Tray dependency pin
+<!-- The app links to #supported-devices, so keep this heading. -->
+## Supported devices
 
-`H.NotifyIcon.WinUI` is pinned to the prerelease `2.5.0-beta.3` because stable `2.4.1` can ignore the first tray-menu request, especially after a background start. The pinned version includes upstream fixes for [explicitly opening the flyout on every request](https://github.com/HavenDV/H.NotifyIcon/commit/1c1eea68a9127f5a3452ff9dc37b927a932edea0) and [loading the menu host before measuring and displaying it](https://github.com/HavenDV/H.NotifyIcon/commit/e254c9a193e2d860693d0494a8b4bdd6b39a6d84). Replace this prerelease pin with a stable version containing both fixes, then remove this note.
+| Mice | Connection (USB ID) | Battery | Mouse settings |
+|---|---|---|---|
+| X2, X2A, X2F, X2H, X2N, X3, X4, X5, Xlite, eS FS1 and Feinmann F01 models known to Pulsar cMouse V1.31, including CrazyLight, TenZ, ZywOo, Susanto-X and other editions | `3710`, 50 receiver and cable IDs | Yes | Yes, tested on the X2 CrazyLight only |
+| X2 V1 | `25A7:FA7C` receiver, `25A7:FA7B` cable | Yes | Yes, not tested on this mouse |
+| X2 V3 eS | `3710:5403` receiver, `3710:3406` cable | Yes | Yes, tested |
 
-## Standalone publish (single-file)
+- The first row follows the device list of Pulsar cMouse V1.31, so newer models may be missing.
+- "Not tested" means that the commands come from Pulsar's own software but nobody has confirmed them on that model. The mouse page tells you so until you close the notice. It reads every change back and tries to restore the old value if something went wrong.
+- Many editions share a receiver, so the app asks the mouse for its model instead of trusting the USB ID.
+- `3710:5403` is Pulsar's 8K receiver, which is also sold for other mice such as the X3. These may work too.
 
-The publish profiles are set up to bundle the .NET runtime and Windows App SDK into the app and produce a single main `.exe`.
+Your mouse is missing, or a setting does not work? Please [open an issue](https://github.com/darthsoup/PulsarBattery/issues) and name the model and its USB ID.
 
-From Visual Studio:
-1. Right-click `PulsarBattery` > Publish.
-2. Select the `win-x64` profile and Publish.
-3. Output is in `PulsarBattery\bin\Publish\win-x64\`.
+## Privacy
 
-From CLI:
-```
-dotnet publish .\PulsarBattery\PulsarBattery.csproj -c Release -p:Platform=x64 -p:PublishProfile=win-x64
-```
-Output is in `PulsarBattery\bin\Publish\win-x64\` with `PulsarBattery.exe`.
+Pulsar Battery has no account, no telemetry and no update check. Your data stays on your PC in `%LOCALAPPDATA%\PulsarBattery`:
 
-The test suite covers protocols, device catalogs, settings, history storage, image handling and installation helpers without accessing HID hardware. It can be run separately from the WinUI app:
+| File or folder | Content |
+|---|---|
+| `settings.json`, `settings.json.bak` | Your app settings; the second file keeps settings that could not be read |
+| `readings.json`, `readings.json.bak` | Battery readings with time, charging state and mouse model |
+| `history.json`, `history.json.bak` | The same from version 0.5.4 and older; still read, and removed when you clear the history |
+| `DeviceBackups` | Mouse settings as they were before the first change, on mice that support it |
+| `DeviceImages` | Downloaded mouse pictures |
+| `log.txt` | Only written when you start the app with `--verbose` |
 
-```
-dotnet test .\PulsarBattery.Device.Tests\PulsarBattery.Device.Tests.csproj -c Release
-```
+The app also unpacks its own program files to `%TEMP%`. None of your data goes there.
 
-## GitHub workflows
+The app makes one kind of network request: it downloads the picture of your mouse from Pulsar's shop (`www.pulsar.gg`, served by Shopify) and keeps it. Like any download, this shows the server your IP address and which picture is requested. The app sends its name and version along, nothing else. Without a connection it shows a built-in or generic picture.
 
-Branch pushes, pull requests and manual runs restore the solution, test release-version validation, run the Release regression suite and publish the x64 EXE. Test results are retained as TRX artifacts for 14 days. Superseded builds of the same branch or pull request are cancelled.
+## Troubleshooting
 
-Push a tag in the exact form `vMAJOR.MINOR.PATCH` to release, for example `v0.4.2`. Components must be between 0 and 65534, with no leading zeros or suffixes. Prerelease tags and four-component tags are rejected before the manifests are changed. The release runs its own tests before packaging; only a separate job with repository write permission can publish the resulting ZIP and `SHA256SUMS.txt` after verifying the checksum.
+- **The mouse is not found**: move it to wake it up, check the receiver or connect the USB cable. Close other software that configures the mouse, such as Pulsar's own.
+- **No warning appears**: use **Settings > Test warning**. If you hear the alarm but see nothing, turn off "Do not disturb" in Windows and allow notifications from the app.
+- **The tray icon is hidden**: Windows puts new icons behind the arrow next to the clock. Drag it from there to the taskbar.
+- **The first start is slow**: the app unpacks itself to `%TEMP%\.net` once per version.
+- **Something else is wrong**: exit the app, start it with `PulsarBattery.exe --verbose` and attach `log.txt` to your issue.
 
-Both Windows jobs use Windows Server 2025 and stable .NET 10 SDKs; `global.json` allows newer .NET 10 feature bands and patches. Actions are pinned to commit SHAs. Dependabot checks Actions and the three NuGet projects weekly.
+### Keyboard and command line
 
-Run the release-version checks locally with PowerShell:
+| Input | Effect |
+|---|---|
+| `F5` | Refresh the battery reading, or the mouse settings on their page |
+| `Ctrl+1` to `Ctrl+4` | Open the dashboard, mouse settings, history or settings |
+| `--background` or `--tray` | Start without showing the window |
+| `--verbose` | Write a log file |
+
+## Build from source
+
+You need Windows 11 and the .NET 10 SDK. In Visual Studio 2026, install the workload "WinUI application development", open `PulsarBattery.slnx` and select the platform `x64`.
 
 ```powershell
-.\.github\scripts\Test-ReleaseVersion.ps1
+dotnet build .\PulsarBattery\PulsarBattery.csproj -c Debug -p:Platform=x64
+dotnet test .\PulsarBattery.Device.Tests\PulsarBattery.Device.Tests.csproj
+dotnet publish .\PulsarBattery\PulsarBattery.csproj -c Release -p:Platform=x64 -p:PublishProfile=win-x64
 ```
 
-## Keyboard shortcuts and history
+The last command writes the single-file app to `PulsarBattery\bin\Publish\win-x64\`. Only this build can start with Windows. The tests need no mouse.
 
-- `F5`: refresh the battery reading.
-- `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4`: open Dashboard, Mouse settings, History and Settings.
-- History > Export CSV saves all retained readings with their timestamp, battery percentage, charging state and model.
+Local builds have the version `0.0.0-dev`. If the installed app is running, exit it from its tray icon first. Otherwise your build only brings that copy to the front and closes. To publish a release, push a tag such as `v1.2.3`: the release workflow tests, builds and uploads the ZIP file with its checksum. The tag needs exactly three numbers.
 
-Settings and history are stored in `%LOCALAPPDATA%\PulsarBattery\`. History keeps the latest 500 valid readings and can recover from `history.json.bak` if the main file is damaged. Clearing history also removes the recovery copy.
+`H.NotifyIcon.WinUI` stays on the prerelease `2.5.0-beta.3`, because the stable `2.4.1` can ignore the first click on the tray icon after a background start. Switch back once a stable version contains [both](https://github.com/HavenDV/H.NotifyIcon/commit/1c1eea68a9127f5a3452ff9dc37b927a932edea0) [fixes](https://github.com/HavenDV/H.NotifyIcon/commit/e254c9a193e2d860693d0494a8b4bdd6b39a6d84).
 
-Under Settings > Low battery alerts, enable **Alarm on all audio outputs** to play the alarm through every available output instead of only the default device. This also applies to custom sounds and **Send low battery test**. Device volume and mute settings still apply; disconnected or disabled outputs cannot play sound. The option is off by default.
-
-## Startup (tray only)
-
-To start the app in the background (tray only) without opening the window:
-
-```
-PulsarBattery.exe --background
-```
-
-If you want it to run on login, create a shortcut in the Windows Startup folder and add `--background` (or `--tray`) to the shortcut target.
-
-Startup folder:
-```
-%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup
-```
-
-## Related Projects
+## Related projects
 
 - [pulsar-x3-python](https://github.com/jonkristian/pulsar-x3-python/) inspired this project.
-- [SimplePulsarBatteryNotification](https://github.com/Elehiggle/SimplePulsarBatteryNotification) base project as python application. It also documents how the mouse was debugged to determine the data format.
-- [Bibimbap](https://github.com/amassias/Bibimbap) documents and validates the same cMouse 17-byte protocol on X2 CrazyLight hardware.
+- [SimplePulsarBatteryNotification](https://github.com/Elehiggle/SimplePulsarBatteryNotification) is the Python app this project is based on. It also documents how the data format of the mouse was found.
+- [Bibimbap](https://github.com/amassias/Bibimbap) documents and validates the same cMouse protocol on X2 CrazyLight hardware.
 - [OpenPulsar](https://github.com/Andalrick/OpenPulsar) is a Linux alternative.
 
 ## Disclaimer
 
-PulsarBattery is a community project. It is not affiliated with Pulsar Gaming Gears and is neither supported nor sponsored by the company.
+Pulsar Battery is a community project. It is not affiliated with Pulsar Gaming Gears and is neither supported nor sponsored by the company.
 
 ## Contributing
 
-Contributions are welcome! If you find any issues or have suggestions for improvements, please open an issue or submit a pull request.
+Contributions are welcome. If you find a problem or have an idea, please open an issue or a pull request.
 
 ## License
 
-This project is licensed under the MIT License. See LICENSE.md for details.
+MIT, see [LICENSE.md](LICENSE.md).
