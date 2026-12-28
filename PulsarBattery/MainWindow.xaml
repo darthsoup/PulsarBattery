@@ -29,30 +29,59 @@
         <TitleBar
             x:Name="AppTitleBar"
             Title="Pulsar Battery"
+            IconSource="{ThemeResource PulsarLogoIcon}"
+            Margin="2,0,0,0"
             Grid.Row="0"
             Height="48"
             MinHeight="48"
             MaxHeight="48"
             Background="Transparent"
-            BackgroundSizing="OuterBorderEdge">
-            <TitleBar.IconSource>
-                <ImageIconSource ImageSource="/Assets/StoreLogo.png" />
-            </TitleBar.IconSource>
-        </TitleBar>
+            BackgroundSizing="OuterBorderEdge"
+            IsTabStop="False" />
 
         <NavigationView
             x:Name="NavView"
             Grid.Row="1"
             IsSettingsVisible="True"
-            PaneDisplayMode="LeftCompact"
+            PaneDisplayMode="Auto"
+            CompactModeThresholdWidth="0"
+            ExpandedModeThresholdWidth="980"
+            OpenPaneLength="208"
             IsPaneToggleButtonVisible="False"
             IsBackButtonVisible="Collapsed"
             AlwaysShowHeader="False"
             IsTabStop="False"
+            Loading="NavView_Loading"
+            Loaded="NavView_Loaded"
+            DisplayModeChanged="NavView_DisplayModeChanged"
             SelectionChanged="NavView_SelectionChanged"
             SelectionFollowsFocus="Disabled">
 
-            <Frame x:Name="ContentFrame" IsNavigationStackEnabled="False" />
+            <Frame x:Name="ContentFrame" IsNavigationStackEnabled="False">
+                <Frame.RenderTransform>
+                    <TranslateTransform x:Name="PageOffset" />
+                </Frame.RenderTransform>
+                <Frame.Resources>
+                    <Storyboard x:Name="PageEntrance">
+                        <DoubleAnimation
+                            x:Name="PageSlide"
+                            Storyboard.TargetName="PageOffset"
+                            Storyboard.TargetProperty="Y"
+                            To="0"
+                            Duration="0:0:0.25">
+                            <DoubleAnimation.EasingFunction>
+                                <QuarticEase EasingMode="EaseOut" />
+                            </DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation
+                            Storyboard.TargetName="ContentFrame"
+                            Storyboard.TargetProperty="Opacity"
+                            From="0"
+                            To="1"
+                            Duration="0:0:0.15" />
+                    </Storyboard>
+                </Frame.Resources>
+            </Frame>
 
             <NavigationView.MenuItems>
                 <NavigationViewItem

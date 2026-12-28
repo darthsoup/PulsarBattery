@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="PulsarBattery.Controls.SettingTitle"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    IsTabStop="False"
+    mc:Ignorable="d">
+
+    <Grid HorizontalAlignment="Left" ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="16" />
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="Label" TextWrapping="Wrap" />
+        <!-- The column is always there, so the feedback never moves anything. -->
+        <ProgressRing x:Name="WritingRing"
+                      Grid.Column="1"
+                      Width="14" Height="14"
+                      IsActive="False"
+                      AutomationProperties.AccessibilityView="Raw" />
+        <FontIcon x:Name="SavedMark"
+                  Grid.Column="1"
+                  Width="14" Height="14"
+                  Glyph="&#xE73E;"
+                  FontSize="14"
+                  Opacity="0"
+                  Scale="0.4,0.4,1"
+                  CenterPoint="7,7,0"
+                  Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                  AutomationProperties.AccessibilityView="Raw" />
+    </Grid>
+</UserControl>

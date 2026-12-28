@@ -2,16 +2,21 @@ using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using PulsarBattery.Controls;
 using PulsarBattery.Services;
 using PulsarBattery.Tools;
+using PulsarBattery.ViewModels;
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Threading.Tasks;
+using Windows.Foundation;
+using Windows.Media.Core;
 using Windows.Storage.Pickers;
 using Windows.System;
 using WinRT.Interop;
@@ -23,9 +28,11 @@ public sealed partial class SettingsPage : Page
     // A non-null tag distinguishes the system-language choice from an absent selection.
     private const string AutoLanguageTag = "auto";
 
-    public string AppVersion { get; } = GetAppVersion();
+    // The theme picker selects by index into this list.
+    private static readonly string?[] Themes = [null, AppSettings.LightTheme, AppSettings.DarkTheme];
 
-    private ViewModels.MainViewModel? ViewModel => DataContext as ViewModels.MainViewModel;
+    // Static, because every visit builds a new page.
+    private static bool _wasUpdateOffered;
 
     // Guards stay armed through template creation and teardown, which also raise change events.
     private bool _isUpdatingStartWithWindowsToggle = true;
@@ -34,63 +41,74 @@ public sealed partial class SettingsPage : Page
     private bool _isUpdatingSettings = true;
     private bool _isChangingAutostart;
     private bool _isChoosingSound;
+    private bool _isSoundPlaying;
 
-    // The inherited DataContext may already be gone when Unloaded fires.
-    private ViewModels.MainViewModel? _subscribedViewModel;
+    // The player does not report the end of a sound, so this runs while one plays.
+    private readonly DispatcherTimer _soundTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
-    public static Visibility BoolToVisibility(bool value)
-        => value ? Visibility.Visible : Visibility.Collapsed;
+    // The inherited DataContext and the window may already be gone when Unloaded fires.
+    private MainViewModel? _subscribedViewModel;
+    private Window? _subscribedWindow;
 
     private static string GetAppVersion()
     {
-        var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-        if (v is null)
-        {
-            return "1.0.0";
-        }
-
-        return v.Revision > 0
-            ? $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}"
-            : $"{v.Major}.{v.Minor}.{v.Build}";
+        // The SDK appends "+commit" to the version.
+        var version = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        return version.Split('+')[0];
     }
 
     public SettingsPage()
     {
         InitializeComponent();
         ApplyLocalization();
+        Motion.FadeInWhenShown(NotificationsBlockedInfoBar, TestResultInfoBar, RestartInfoBar, StartupInfoBar);
 
+        _soundTimer.Tick += (_, _) => UpdateTestWarningButton();
         Loaded += SettingsPage_Loaded;
         Unloaded += SettingsPage_Unloaded;
     }
+
+    private MainViewModel? ViewModel => DataContext as MainViewModel;
 
     private void SettingsPage_Loaded(object sender, RoutedEventArgs e)
     {
         _isUpdatingSettings = true;
         _isUpdatingStartWithWindowsToggle = true;
         _isUpdatingLanguageSelection = true;
+        Unsubscribe();
         if (ViewModel is { } viewModel)
         {
             _subscribedViewModel = viewModel;
-            viewModel.PropertyChanged -= ViewModel_PropertyChanged;
             viewModel.PropertyChanged += ViewModel_PropertyChanged;
 
+            viewModel.RefreshStartWithWindows();
             ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
             SyncSettingsControls(viewModel);
         }
 
-        _isUpdatingLanguageSelection = true;
-        try
+        _subscribedWindow = App.MainWindow;
+        if (_subscribedWindow is not null)
         {
-            SyncLanguageSelection();
-        }
-        finally
-        {
-            _isUpdatingLanguageSelection = false;
+            _subscribedWindow.Activated += MainWindow_Activated;
         }
 
+        SyncLanguageSelection();
+        UpdateRestartHint();
+        UpdateTestWarningButton();
+        RemoveChevronTooltip(AlarmSoundExpander);
+        RemoveChevronTooltip(AboutExpander);
+
         // Cleared last: everything above mutates controls that raise change events.
+        _isUpdatingLanguageSelection = false;
         _isUpdatingStartWithWindowsToggle = false;
         _isUpdatingSettings = false;
+
+        if (!_wasUpdateOffered && SelfInstallService.IsUpdateForInstalledCopy())
+        {
+            // Opens the same dialog as a click on the switch.
+            _wasUpdateOffered = true;
+            StartWithWindowsToggle.IsOn = true;
+        }
     }
 
     private void SettingsPage_Unloaded(object sender, RoutedEventArgs e)
@@ -98,11 +116,22 @@ public sealed partial class SettingsPage : Page
         _isUpdatingSettings = true;
         _isUpdatingStartWithWindowsToggle = true;
         _isUpdatingLanguageSelection = true;
+        _soundTimer.Stop();
+        Unsubscribe();
+    }
 
-        if (_subscribedViewModel is { } viewModel)
+    private void Unsubscribe()
+    {
+        if (_subscribedViewModel is not null)
         {
-            viewModel.PropertyChanged -= ViewModel_PropertyChanged;
+            _subscribedViewModel.PropertyChanged -= ViewModel_PropertyChanged;
             _subscribedViewModel = null;
+        }
+
+        if (_subscribedWindow is not null)
+        {
+            _subscribedWindow.Activated -= MainWindow_Activated;
+            _subscribedWindow = null;
         }
     }
 
@@ -113,7 +142,7 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
-        if (e.PropertyName is nameof(ViewModels.MainViewModel.StartWithWindows))
+        if (e.PropertyName is nameof(MainViewModel.StartWithWindows))
         {
             ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
         }
@@ -121,35 +150,51 @@ public sealed partial class SettingsPage : Page
         SyncSettingsControls(viewModel, e.PropertyName);
     }
 
-    private void SyncSettingsControls(ViewModels.MainViewModel viewModel, string? propertyName = null)
+    // Users come back from the Windows notification settings, so the hint must follow.
+    private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
     {
+        if (args.WindowActivationState != WindowActivationState.Deactivated)
+        {
+            UpdateNotificationsBlockedHint();
+            UpdateTestWarningButton();
+        }
+    }
+
+    private void SyncSettingsControls(MainViewModel viewModel, string? propertyName = null)
+    {
+        bool Changed(string name) => propertyName is null || propertyName == name;
+
         var wasUpdating = _isUpdatingSettings;
         _isUpdatingSettings = true;
         try
         {
-            if (propertyName is null or nameof(ViewModels.MainViewModel.PollIntervalMinutes))
-                PollIntervalNumberBox.Value = viewModel.PollIntervalMinutes;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.LogIntervalMinutes))
-                LogIntervalNumberBox.Value = viewModel.LogIntervalMinutes;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.AlertThresholdUnlockedPercent))
+            if (Changed(nameof(MainViewModel.AlertThresholdUnlockedPercent)))
                 AlertThresholdUnlockedNumberBox.Value = viewModel.AlertThresholdUnlockedPercent;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.AlertThresholdLockedPercent))
+            if (Changed(nameof(MainViewModel.AlertThresholdLockedPercent)))
                 AlertThresholdLockedNumberBox.Value = viewModel.AlertThresholdLockedPercent;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.AlertCooldownMinutes))
+            if (Changed(nameof(MainViewModel.AlertCooldownMinutes)))
                 AlertCooldownNumberBox.Value = viewModel.AlertCooldownMinutes;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.EnableBeeps))
+            if (Changed(nameof(MainViewModel.EnableBeeps)))
             {
                 EnableBeepsToggle.IsOn = viewModel.EnableBeeps;
-                PlayAlarmOnAllAudioDevicesToggle.IsEnabled = viewModel.EnableBeeps;
+                AlertSoundCard.IsEnabled = viewModel.EnableBeeps;
+                PlayAlarmOnAllAudioDevicesCard.IsEnabled = viewModel.EnableBeeps;
+                UpdateNotificationsBlockedHint();
             }
-            if (propertyName is null or nameof(ViewModels.MainViewModel.PlayAlarmOnAllAudioDevices))
+            if (Changed(nameof(MainViewModel.LowBatterySoundPath)))
+                UpdateAlertSound(viewModel);
+            if (Changed(nameof(MainViewModel.PlayAlarmOnAllAudioDevices)))
                 PlayAlarmOnAllAudioDevicesToggle.IsOn = viewModel.PlayAlarmOnAllAudioDevices;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.MinimizeToTrayOnClose))
+            if (Changed(nameof(MainViewModel.PollIntervalMinutes)))
+                PollIntervalNumberBox.Value = viewModel.PollIntervalMinutes;
+            if (Changed(nameof(MainViewModel.LogIntervalMinutes)))
+                LogIntervalNumberBox.Value = viewModel.LogIntervalMinutes;
+            if (Changed(nameof(MainViewModel.Theme)))
+                ThemePicker.SelectedValue = Array.IndexOf(Themes, viewModel.Theme);
+            if (Changed(nameof(MainViewModel.MinimizeToTrayOnClose)))
                 MinimizeToTrayToggle.IsOn = viewModel.MinimizeToTrayOnClose;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.ShowBatteryInTray))
+            if (Changed(nameof(MainViewModel.ShowBatteryInTray)))
                 ShowBatteryInTrayToggle.IsOn = viewModel.ShowBatteryInTray;
-            if (propertyName is null or nameof(ViewModels.MainViewModel.LowBatterySoundPath))
-                ClearSoundButton.IsEnabled = !string.IsNullOrWhiteSpace(viewModel.LowBatterySoundPath);
         }
         finally
         {
@@ -159,7 +204,8 @@ public sealed partial class SettingsPage : Page
 
     private void SettingsNumberBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
-        if (_isUpdatingSettings || ViewModel is not { } viewModel)
+        // Leaving the page commits a typed value on LostFocus, when the inherited DataContext is already null.
+        if (_isUpdatingSettings || _subscribedViewModel is not { } viewModel)
         {
             return;
         }
@@ -191,7 +237,10 @@ public sealed partial class SettingsPage : Page
         }
 
         if (ReferenceEquals(sender, EnableBeepsToggle))
+        {
             viewModel.EnableBeeps = EnableBeepsToggle.IsOn;
+            TestResultInfoBar.IsOpen = false;
+        }
         else if (ReferenceEquals(sender, PlayAlarmOnAllAudioDevicesToggle) && viewModel.EnableBeeps)
             viewModel.PlayAlarmOnAllAudioDevices = PlayAlarmOnAllAudioDevicesToggle.IsOn;
         else if (ReferenceEquals(sender, MinimizeToTrayToggle))
@@ -200,7 +249,15 @@ public sealed partial class SettingsPage : Page
             viewModel.ShowBatteryInTray = ShowBatteryInTrayToggle.IsOn;
     }
 
-    // Callers hold the language-selection guard while restoring persisted state.
+    private void ThemePicker_SelectionRequested(object? sender, int index)
+    {
+        if (!_isUpdatingSettings && ViewModel is { } viewModel)
+        {
+            viewModel.Theme = Themes[index];
+        }
+    }
+
+    // Runs only while Loaded holds the language-selection guard.
     private void SyncLanguageSelection()
     {
         var language = AppSettingsService.Current.Language ?? AutoLanguageTag;
@@ -243,174 +300,171 @@ public sealed partial class SettingsPage : Page
         }
 
         AppSettingsService.Update(s => s with { Language = language });
+        UpdateRestartHint();
+        if (RestartInfoBar.IsOpen)
+        {
+            BringIntoView(RestartInfoBar);
+        }
     }
+
+    private void UpdateRestartHint() => RestartInfoBar.IsOpen =
+        LocalizationService.LocaleFor(AppSettingsService.Current.Language) != LocalizationService.Locale;
+
+    private void Restart_Click(object sender, RoutedEventArgs e) => App.RestartApplication();
 
     private void ApplyLocalization()
     {
         AutomationProperties.SetName(RootScrollViewer, Loc.T("Settings"));
 
-        PollIntervalCard.Header = Loc.T("Battery check interval");
-        PollIntervalCard.Description = Loc.T("How often the app polls the device and updates the dashboard");
-        AutomationProperties.SetName(PollIntervalNumberBox, Loc.T("Battery check interval"));
+        Label(AlertThresholdUnlockedCard, AlertThresholdUnlockedNumberBox, Loc.T("Low battery warning"),
+            Loc.T("Warns you when the battery drops below this level and the mouse is not charging. 0 turns this off."), "%");
+        Label(AlertThresholdLockedCard, AlertThresholdLockedNumberBox, Loc.T("Warning when you lock Windows"),
+            Loc.T("Warns you if the battery is below this level at that moment. 0 turns this off."), "%");
+        Label(AlertCooldownCard, AlertCooldownNumberBox, Loc.T("Repeat the warning after"),
+            Loc.T("Applies while the battery stays low. 0 repeats the warning at every battery check."), Loc.T("min"));
 
-        LogIntervalCard.Header = Loc.T("Log interval");
-        LogIntervalCard.Description = Loc.T("How often readings are added to history");
-        AutomationProperties.SetName(LogIntervalNumberBox, Loc.T("Log interval"));
-
-        LowBatteryExpander.Header = Loc.T("Low battery alerts");
-        LowBatteryExpander.Description = Loc.T("Configure thresholds, sound, and cooldown for low-battery notifications");
-
-        AlertThresholdUnlockedCard.Header = Loc.T("Warn below while using Windows");
-        AlertThresholdUnlockedCard.Description = Loc.T("Show a notification when the battery is below this percentage and the mouse is not charging.");
-        AutomationProperties.SetName(AlertThresholdUnlockedNumberBox, Loc.T("Warn below while using Windows"));
-        AutomationProperties.SetHelpText(AlertThresholdUnlockedNumberBox, Loc.T("Show a notification when the battery is below this percentage and the mouse is not charging."));
-
-        AlertThresholdLockedCard.Header = Loc.T("Warn below after locking Windows");
-        AlertThresholdLockedCard.Description = Loc.T("Check during the first 10 seconds after locking Windows to remind you to charge if the battery is below this percentage.");
-        AutomationProperties.SetName(AlertThresholdLockedNumberBox, Loc.T("Warn below after locking Windows"));
-        AutomationProperties.SetHelpText(AlertThresholdLockedNumberBox, Loc.T("Check during the first 10 seconds after locking Windows to remind you to charge if the battery is below this percentage."));
-
-        AlertCooldownCard.Header = Loc.T("Repeat reminder after");
-        AlertCooldownCard.Description = Loc.T("Wait this many minutes before repeating a warning while the battery remains low. The first warning has no delay. Set to 0 to warn at every battery check.");
-        AutomationProperties.SetName(AlertCooldownNumberBox, Loc.T("Repeat reminder after"));
-        AutomationProperties.SetHelpText(AlertCooldownNumberBox, Loc.T("Wait this many minutes before repeating a warning while the battery remains low. The first warning has no delay. Set to 0 to warn at every battery check."));
-
-        EnableBeepsCard.Header = Loc.T("Enable beeps");
-        EnableBeepsToggle.OnContent = Loc.T("On");
-        EnableBeepsToggle.OffContent = Loc.T("Off");
-        AutomationProperties.SetName(EnableBeepsToggle, Loc.T("Enable beeps"));
-
-        PlayAlarmOnAllAudioDevicesCard.Header = Loc.T("Alarm on all audio outputs");
-        PlayAlarmOnAllAudioDevicesCard.Description = Loc.T("Play the battery alarm on all available audio outputs at once. Each device's volume and mute settings still apply.");
-        PlayAlarmOnAllAudioDevicesToggle.OnContent = Loc.T("On");
-        PlayAlarmOnAllAudioDevicesToggle.OffContent = Loc.T("Off");
-        AutomationProperties.SetName(PlayAlarmOnAllAudioDevicesToggle, Loc.T("Alarm on all audio outputs"));
-        AutomationProperties.SetHelpText(PlayAlarmOnAllAudioDevicesToggle, Loc.T("Play the battery alarm on all available audio outputs at once. Each device's volume and mute settings still apply."));
-
-        AlertSoundCard.Header = Loc.T("Alert sound");
-        AutomationProperties.SetName(AlertSoundPathTextBox, Loc.T("Alert sound"));
-
+        AlarmSoundExpander.Header = Loc.T("Play alarm sound");
+        AlarmSoundExpander.Description = Loc.T("Sounds with every warning, even when Windows hides notifications.");
+        LabelToggle(EnableBeepsToggle, Loc.T("Play alarm sound"), Loc.T("Sounds with every warning, even when Windows hides notifications."));
+        AlertSoundCard.Header = Loc.T("Alarm sound");
         ChooseSoundButton.Content = Loc.T("Choose");
-        AutomationProperties.SetName(ChooseSoundButton, Loc.T("Choose alert sound file"));
+        AutomationProperties.SetName(ChooseSoundButton, Loc.T("Choose alarm sound file"));
+        ResetSoundButton.Content = Loc.T("Reset");
+        AutomationProperties.SetName(ResetSoundButton, Loc.T("Reset alarm sound to default"));
+        Label(PlayAlarmOnAllAudioDevicesCard, PlayAlarmOnAllAudioDevicesToggle, Loc.T("Play on all audio outputs"),
+            Loc.T("Speakers, headphones and monitors at the same time. Each one keeps its own volume."));
 
-        ClearSoundButton.Content = Loc.T("Clear");
-        AutomationProperties.SetName(ClearSoundButton, Loc.T("Clear alert sound"));
+        Label(TestWarningCard, SendTestWarningButton, Loc.T("Test warning"),
+            Loc.T("Shows you what a low battery warning looks and sounds like."));
+        SendTestWarningButton.Content = Loc.T("Send test warning");
+        AutomationProperties.SetName(SendTestWarningButton, Loc.T("Send test warning"));
+        OpenNotificationSettingsButton.Content = Loc.T("Open Windows settings");
 
-        QuickActionsCard.Header = Loc.T("Quick actions");
-        QuickActionsCard.Description = Loc.T("Send a test Windows notification or refresh the battery reading");
+        Label(PollIntervalCard, PollIntervalNumberBox, Loc.T("Check the battery every"),
+            Loc.T("Shorter intervals show changes and warn you sooner."), Loc.T("min"));
+        Label(LogIntervalCard, LogIntervalNumberBox, Loc.T("Save to history every"),
+            Loc.T("How often a reading is added to your history, at most once per battery check."), Loc.T("min"));
+        AlertCooldownUnit.Text = PollIntervalUnit.Text = LogIntervalUnit.Text = Loc.T("min");
 
-        SendLowBatteryTestButton.Content = Loc.T("Send low battery test");
-        AutomationProperties.SetName(SendLowBatteryTestButton, Loc.T("Send low battery test notification"));
+        Label(ThemeCard, ThemePicker, Loc.T("App theme"), Loc.T("System follows the light or dark mode set in Windows."));
+        ThemePicker.SetOptions(
+        [
+            new SegmentOption(0, Loc.T("System")),
+            new SegmentOption(1, Loc.T("Light")),
+            new SegmentOption(2, Loc.T("Dark")),
+        ]);
+        Label(LanguageCard, LanguageComboBox, Loc.T("Language"), Loc.T("Used in the app and in its notifications."));
+        LanguageAutoItem.Content = Loc.T("Same as Windows");
+        RestartInfoBar.Message = Loc.T("The language changes when the app restarts.");
+        RestartButton.Content = Loc.T("Restart now");
 
-        RefreshBatteryStatusButton.Content = Loc.T("Refresh battery status");
-        AutomationProperties.SetName(RefreshBatteryStatusButton, Loc.T("Refresh battery status"));
+        Label(StartWithWindowsCard, StartWithWindowsToggle, Loc.T("Start with Windows"),
+            Loc.T("Runs in the background as soon as you sign in."));
+        Label(MinimizeToTrayCard, MinimizeToTrayToggle, Loc.T("Keep running when the window is closed"),
+            Loc.T("The app stays next to the clock and keeps warning you. When this is off, closing the window exits the app."));
+        Label(ShowBatteryInTrayCard, ShowBatteryInTrayToggle, Loc.T("Battery level next to the clock"),
+            Loc.T("Shows the percentage instead of the app logo. No icon? Drag it out of the menu behind the arrow."));
 
-        MinimizeToTrayCard.Header = Loc.T("Minimize to tray on close");
-        MinimizeToTrayCard.Description = Loc.T("When enabled, clicking the window close button minimizes to system tray. When disabled, the application will exit.");
-        MinimizeToTrayToggle.OnContent = Loc.T("On");
-        MinimizeToTrayToggle.OffContent = Loc.T("Off");
-        AutomationProperties.SetName(MinimizeToTrayToggle, Loc.T("Minimize to tray on close"));
-
-        ShowBatteryInTrayCard.Header = Loc.T("Battery level in tray icon");
-        ShowBatteryInTrayCard.Description = Loc.T("When enabled, the tray icon shows the battery percentage. When disabled, it shows the app icon.");
-        ShowBatteryInTrayToggle.OnContent = Loc.T("On");
-        ShowBatteryInTrayToggle.OffContent = Loc.T("Off");
-        AutomationProperties.SetName(ShowBatteryInTrayToggle, Loc.T("Battery level in tray icon"));
-
-        StartWithWindowsCard.Header = Loc.T("Start with Windows");
-        StartWithWindowsCard.Description = Loc.T("Launches Pulsar Battery in the background when you sign in.");
-        StartWithWindowsToggle.OnContent = Loc.T("On");
-        StartWithWindowsToggle.OffContent = Loc.T("Off");
-        AutomationProperties.SetName(StartWithWindowsToggle, Loc.T("Start with Windows"));
-
-        LanguageCard.Header = Loc.T("App language");
-        LanguageCard.Description = Loc.T("Takes effect after the app is restarted.");
-        AutomationProperties.SetName(LanguageComboBox, Loc.T("App language"));
-        LanguageAutoItem.Content = Loc.T("Auto (system language)");
-
-        ViewOnGitHubCard.Header = Loc.T("View on GitHub");
+        AboutExpander.Description = Loc.T("Watches the battery of your Pulsar mouse and warns you before it runs out.");
+        VersionText.Text = string.Format(CultureInfo.CurrentCulture, Loc.T("Version {0}"), GetAppVersion());
+        GitHubCard.Header = Loc.T("Project on GitHub");
+        GitHubCard.Description = Loc.T("New versions and source code.") + " \u00A9 2026 darthsoup, Elehiggle";
+        SupportedMiceCard.Header = Loc.T("Supported mice");
+        ReportProblemCard.Header = Loc.T("Report a problem");
+        DataFolderCard.Header = Loc.T("Open data folder");
+        DataFolderCard.Description = Loc.T("Contains your settings and the battery history.");
     }
 
+    private static void Label(SettingsCard card, FrameworkElement input, string header, string description, string? unit = null)
+    {
+        card.Header = header;
+        card.Description = description;
+        if (input is ToggleSwitch toggle)
+        {
+            LabelToggle(toggle, header, description);
+            return;
+        }
+
+        AutomationProperties.SetName(input, unit is null ? header : $"{header} ({unit})");
+        AutomationProperties.SetHelpText(input, description);
+    }
+
+    private static void LabelToggle(ToggleSwitch toggle, string name, string description)
+    {
+        toggle.OnContent = Loc.T("On");
+        toggle.OffContent = Loc.T("Off");
+        AutomationProperties.SetName(toggle, name);
+        AutomationProperties.SetHelpText(toggle, description);
+    }
+
+    /// <summary>Clicking empty space leaves the number box and commits the edit.</summary>
     private void RootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        var source = e.OriginalSource as DependencyObject;
+        for (var node = e.OriginalSource as DependencyObject; node is not null && node != RootGrid; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is Control { IsTabStop: true })
+            {
+                return;
+            }
+        }
 
-        if (FindAncestor<NumberBox>(source) is not null || FindAncestor<TextBox>(source) is not null)
+        // The page can hold the focus, but must not be an extra stop for everyone who tabs through it.
+        RootScrollViewer.IsTabStop = true;
+        e.Handled = RootScrollViewer.Focus(FocusState.Programmatic);
+    }
+
+    private void RootScrollViewer_LostFocus(object sender, RoutedEventArgs e) => RootScrollViewer.IsTabStop =
+        XamlRoot is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), RootScrollViewer);
+
+    // A path on a sleeping network drive can block for seconds, so the check leaves the UI thread.
+    private async void UpdateAlertSound(MainViewModel viewModel)
+    {
+        var path = viewModel.LowBatterySoundPath;
+        ResetSoundButton.IsEnabled = path is not null;
+        var isAvailable = path is null || await Task.Run(() => CanPlayAsync(path));
+        if (path != viewModel.LowBatterySoundPath)
         {
             return;
         }
 
-        if (FindAncestor<ButtonBase>(source) is not null
-            || FindAncestor<ToggleSwitch>(source) is not null
-            || FindAncestor<ComboBox>(source) is not null
-            || FindAncestor<SettingsCard>(source) is not null
-            || FindAncestor<SettingsExpander>(source) is not null)
-        {
-            return;
-        }
+        var name = path is null ? Loc.T("Default (Windows alarm sound)") : Path.GetFileName(path);
+        AlertSoundText.Text = isAvailable
+            ? name
+            : string.Format(CultureInfo.CurrentCulture, Loc.T("{0} cannot be played. The Windows alarm sound plays instead."), name);
+        ToolTipService.SetToolTip(AlertSoundText, path);
+        AutomationProperties.SetHelpText(ChooseSoundButton, AlertSoundText.Text);
+    }
 
+    private static async Task<bool> CanPlayAsync(string path)
+    {
         try
         {
-            // Focus a visible scroll surface so committing an edit adds no invisible tab stop.
-            e.Handled = RootScrollViewer.Focus(FocusState.Programmatic);
+            using var source = MediaSource.CreateFromUri(new Uri(path));
+            await source.OpenAsync();
+            return true;
         }
         catch
         {
+            return false;
         }
     }
 
-    private static T? FindAncestor<T>(DependencyObject? node) where T : DependencyObject
+    private async void ChooseSound_Click(object sender, RoutedEventArgs e)
     {
-        while (node is not null)
-        {
-            if (node is T match)
-            {
-                return match;
-            }
-
-            node = VisualTreeHelper.GetParent(node);
-        }
-
-        return null;
-    }
-
-    private void RefreshBatteryStatus_Click(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is ViewModels.MainViewModel viewModel)
-        {
-            viewModel.RefreshNow();
-        }
-    }
-
-    private async void ChooseLowBatterySound_Click(object sender, RoutedEventArgs e)
-    {
-        if (_isChoosingSound || _isUpdatingSettings)
+        if (_isChoosingSound || _isUpdatingSettings || ViewModel is not { } viewModel || App.MainWindow is not { } window)
         {
             return;
         }
 
         _isChoosingSound = true;
-        ChooseSoundButton.IsEnabled = false;
         try
         {
-            if (DataContext is not ViewModels.MainViewModel viewModel)
-            {
-                return;
-            }
-
-            var window = App.MainWindow;
-            if (window is null)
-            {
-                return;
-            }
-
             var picker = new FileOpenPicker
             {
                 SuggestedStartLocation = PickerLocationId.MusicLibrary
             };
             picker.FileTypeFilter.Add(".mp3");
             picker.FileTypeFilter.Add(".wav");
-
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
 
             var file = await picker.PickSingleFileAsync();
@@ -421,112 +475,192 @@ public sealed partial class SettingsPage : Page
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[SettingsPage] ChooseLowBatterySound_Click: {ex.Message}");
+            Log.Error(nameof(SettingsPage), ex);
         }
         finally
         {
             _isChoosingSound = false;
-            ChooseSoundButton.IsEnabled = true;
         }
     }
 
-    private void ClearLowBatterySound_Click(object sender, RoutedEventArgs e)
+    private void ResetSound_Click(object sender, RoutedEventArgs e)
     {
-        if (DataContext is ViewModels.MainViewModel viewModel)
+        if (ViewModel is { } viewModel)
         {
+            // The reset button disables itself, which would drop keyboard focus.
+            ChooseSoundButton.Focus(FocusState.Programmatic);
             viewModel.LowBatterySoundPath = null;
         }
     }
 
-    private void SendLowBatteryTest_Click(object sender, RoutedEventArgs e)
+    private void UpdateNotificationsBlockedHint()
     {
-        if (DataContext is ViewModels.MainViewModel viewModel)
+        if (NotificationHelper.AreNotificationsBlocked)
         {
-            NotificationHelper.NotifyLowBattery(
-                batteryPercentage: Math.Max(1, viewModel.AlertThresholdUnlockedPercent - 1),
-                thresholdPercent: viewModel.AlertThresholdUnlockedPercent,
-                model: viewModel.ModelName);
+            NotificationsBlockedInfoBar.Title = Loc.T("Windows blocks notifications from this app");
+            NotificationsBlockedInfoBar.Message = ViewModel?.EnableBeeps == true
+                ? Loc.T("Only the alarm sound can warn you about a low battery.")
+                : Loc.T("Nothing warns you about a low battery.");
+            NotificationsBlockedInfoBar.IsOpen = true;
+            return;
         }
-        else
+
+        if (NotificationsBlockedInfoBar.IsOpen)
         {
-            NotificationHelper.NotifyLowBattery(10, 15, model: Loc.T("Test Device"));
+            // An earlier test result says that Windows blocks notifications, which is no longer true.
+            CloseMessage(NotificationsBlockedInfoBar);
+            CloseMessage(TestResultInfoBar);
         }
     }
 
+    private void CloseMessage(InfoBar infoBar)
+    {
+        if (!infoBar.IsOpen)
+        {
+            return;
+        }
+
+        // Hiding the focused button moves focus to a number box, where the next key press changes the setting.
+        for (var node = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node == infoBar)
+            {
+                SendTestWarningButton.Focus(FocusState.Programmatic);
+                break;
+            }
+        }
+
+        infoBar.IsOpen = false;
+    }
+
+    private void OpenNotificationSettings_Click(object sender, RoutedEventArgs e) => OpenUri("ms-settings:notifications");
+
+    private void SendTestWarning_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } viewModel)
+        {
+            return;
+        }
+
+        // The button shows "Stop alarm" at this moment.
+        if (_isSoundPlaying)
+        {
+            NotificationHelper.StopLowBatterySound();
+            UpdateTestWarningButton();
+            return;
+        }
+
+        CloseMessage(TestResultInfoBar);
+        var threshold = viewModel.AlertThresholdUnlockedPercent;
+        var isSent = NotificationHelper.NotifyLowBattery(threshold, threshold, model: null, isTest: true);
+        var isBlocked = NotificationHelper.AreNotificationsBlocked;
+        UpdateNotificationsBlockedHint();
+        UpdateTestWarningButton();
+        var silence = viewModel.EnableBeeps ? Loc.T("No alarm sound is available.") : Loc.T("The alarm sound is off.");
+
+        if (isBlocked)
+        {
+            ShowMessage(TestResultInfoBar, _isSoundPlaying ? InfoBarSeverity.Warning : InfoBarSeverity.Error,
+                Loc.T("Windows blocked the notification"),
+                _isSoundPlaying ? Loc.T("Only the alarm sound got through.") : silence);
+        }
+        else if (isSent && viewModel.EnableBeeps && !_isSoundPlaying)
+        {
+            ShowMessage(TestResultInfoBar, InfoBarSeverity.Warning, Loc.T("Test warning sent"), silence);
+        }
+        else if (isSent)
+        {
+            ShowMessage(TestResultInfoBar, InfoBarSeverity.Success,
+                Loc.T("Test warning sent"),
+                Loc.T("Nothing on the screen? Turn off \"Do not disturb\" in Windows."));
+        }
+        else
+        {
+            ShowMessage(TestResultInfoBar, InfoBarSeverity.Error, Loc.T("The test warning could not be sent"), silence);
+        }
+    }
+
+    // One button for both actions: nothing moves and focus stays put when the sound ends.
+    private void UpdateTestWarningButton()
+    {
+        _isSoundPlaying = NotificationHelper.IsLowBatterySoundPlaying;
+        if (_isSoundPlaying)
+        {
+            _soundTimer.Start();
+        }
+        else
+        {
+            _soundTimer.Stop();
+        }
+
+        var text = _isSoundPlaying ? Loc.T("Stop alarm") : Loc.T("Send test warning");
+        if (!text.Equals(SendTestWarningButton.Content))
+        {
+            SendTestWarningButton.MinWidth = SendTestWarningButton.ActualWidth;
+            SendTestWarningButton.Content = text;
+            AutomationProperties.SetName(SendTestWarningButton, text);
+        }
+    }
+
+    private void TestResultInfoBar_CloseButtonClick(InfoBar sender, object args)
+        => SendTestWarningButton.Focus(FocusState.Programmatic);
+
+    private void StartupInfoBar_CloseButtonClick(InfoBar sender, object args)
+        => StartWithWindowsToggle.Focus(FocusState.Programmatic);
+
     private async void StartWithWindowsToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_isUpdatingStartWithWindowsToggle || _isChangingAutostart)
+        if (_isUpdatingStartWithWindowsToggle || _isChangingAutostart || ViewModel is not { } viewModel)
         {
             return;
         }
 
         _isChangingAutostart = true;
-        StartWithWindowsToggle.IsEnabled = false;
-        InstallInfoBar.IsOpen = false;
+        StartupInfoBar.IsOpen = false;
         try
         {
-            await HandleStartWithWindowsToggledAsync();
+            await ChangeStartWithWindowsAsync(viewModel, StartWithWindowsToggle.IsOn);
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[SettingsPage] StartWithWindowsToggle_Toggled: {ex.Message}");
-            if (IsLoaded)
-            {
-                ShowInstallInfoBar(InfoBarSeverity.Error, Loc.T("Installation failed"), ex.Message);
-            }
+            Log.Error(nameof(SettingsPage), ex);
+            ShowStartWithWindowsFailed(Loc.T("Try again later."));
         }
         finally
         {
-            if (ViewModel is { } viewModel)
-            {
-                ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
-            }
-
-            StartWithWindowsToggle.IsEnabled = true;
+            // Also undoes clicks made while the change was running.
+            ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
             _isChangingAutostart = false;
         }
     }
 
-    private async Task HandleStartWithWindowsToggledAsync()
+    private async Task ChangeStartWithWindowsAsync(MainViewModel viewModel, bool isWanted)
     {
-        if (_isUpdatingStartWithWindowsToggle)
+        if (isWanted == viewModel.StartWithWindows)
         {
             return;
         }
 
-        if (DataContext is not ViewModels.MainViewModel viewModel)
+        if (isWanted && !SelfInstallService.IsCurrentExecutableBundled())
         {
+            ShowMessage(StartupInfoBar, InfoBarSeverity.Informational, Loc.T("Not available in this build"),
+                Loc.T("Download the released version from GitHub to start Pulsar Battery with Windows."));
             return;
         }
 
-        var desiredState = StartWithWindowsToggle.IsOn;
-        if (desiredState == viewModel.StartWithWindows)
+        if (isWanted && !SelfInstallService.IsRunningFromInstallDirectory())
         {
-            return;
-        }
-
-        if (desiredState && !SelfInstallService.IsRunningFromInstallDirectory())
-        {
-            if (!SelfInstallService.IsCurrentExecutableBundled())
+            if (!await ConfirmInstallationAsync() || !IsLoaded || !ReferenceEquals(ViewModel, viewModel))
             {
-                await ShowBundledBuildRequiredDialogAsync();
-                ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
                 return;
             }
 
-            var confirmed = await ShowAutostartInstallDialogAsync();
-            if (!confirmed || !IsLoaded || !ReferenceEquals(ViewModel, viewModel))
-            {
-                ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
-                return;
-            }
-
+            ShowMessage(StartupInfoBar, InfoBarSeverity.Informational, Loc.T("Installing..."), Loc.T("Pulsar Battery restarts in a moment."));
             var result = await Task.Run(SelfInstallService.InstallCurrentBuildAndEnableAutostart);
-
             if (!result.Success)
             {
-                await ShowErrorDialogAsync(result.ErrorMessage ?? Loc.T("Installation failed."));
-                ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
+                ShowMessage(StartupInfoBar, InfoBarSeverity.Error, Loc.T("Installation failed"),
+                    result.ErrorMessage ?? Loc.T("Try again later."));
                 return;
             }
 
@@ -536,75 +670,72 @@ public sealed partial class SettingsPage : Page
                 return;
             }
 
-            viewModel.StartWithWindows = true;
-            ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
-            return;
+            StartupInfoBar.IsOpen = false;
         }
 
-        if (desiredState && !SelfInstallService.IsCurrentExecutableBundled())
+        // The setter falls back to the real state when Windows rejects the change.
+        viewModel.StartWithWindows = isWanted;
+        if (viewModel.StartWithWindows != isWanted)
         {
-            await ShowBundledBuildRequiredDialogAsync();
-            ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
-            return;
+            ShowStartWithWindowsFailed(Loc.T("Windows rejected it. Security software or a company policy may be the reason."));
         }
-
-        viewModel.StartWithWindows = desiredState;
-        ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
     }
 
-    private async Task<bool> ShowAutostartInstallDialogAsync()
-    {
-        var sourceExe = SelfInstallService.GetCurrentExecutablePath() ?? Loc.T("Unknown");
-        var installDirectory = SelfInstallService.GetInstallDirectory();
-        var installedExeTargetPath = string.IsNullOrWhiteSpace(sourceExe)
-            ? Path.Combine(installDirectory, "PulsarBattery.exe")
-            : Path.Combine(installDirectory, Path.GetFileName(sourceExe));
+    private void ShowStartWithWindowsFailed(string reason) =>
+        ShowMessage(StartupInfoBar, InfoBarSeverity.Error, Loc.T("The setting could not be changed"), reason);
 
-        var hasExistingAutostart = StartupRegistrationService.TryGetRegistrationState(out var autostartState)
-            && autostartState.IsEnabled;
-        var existingAutostartPath = hasExistingAutostart
-            ? autostartState.ExecutablePath ?? Loc.T("(unknown path)")
-            : string.Empty;
-        var isSameAutostartTarget = hasExistingAutostart &&
-            ArePathsEqual(existingAutostartPath, installedExeTargetPath);
-        var primaryButtonText = !hasExistingAutostart
-            ? Loc.T("Install and Enable")
-            : isSameAutostartTarget
-                ? Loc.T("Update and Enable")
-                : Loc.T("Replace and Enable");
-        var titleText = !hasExistingAutostart
-            ? Loc.T("Enable Autostart")
-            : isSameAutostartTarget
-                ? Loc.T("Update installed autostart version?")
-                : Loc.T("Replace existing autostart?");
-        var autostartSection = hasExistingAutostart
-            ? isSameAutostartTarget
-                ? string.Format(
-                    Loc.T("Windows autostart is already configured for the installed location.\nCurrent autostart target:\n{0}\n\nIf you continue, the installed executable at this path will be updated.\n\n"),
-                    existingAutostartPath)
-                : string.Format(
-                    Loc.T("Windows autostart is already configured.\nCurrent autostart target:\n{0}\n\nIf you continue, it will be replaced with:\n{1}\n\n"),
-                    existingAutostartPath, installedExeTargetPath)
-            : string.Empty;
+    private async Task<bool> ConfirmInstallationAsync()
+    {
+        var source = SelfInstallService.GetCurrentExecutablePath() ?? "PulsarBattery.exe";
+        var target = SelfInstallService.GetInstalledExecutablePath();
+        var current = StartupRegistrationService.TryGetRegistrationState(out var startup) && startup.IsEnabled
+            ? startup.ExecutablePath ?? Loc.T("Unknown")
+            : null;
+        var isUpdate = ArePathsEqual(current, target);
+
+        var (title, message, action) = current is null
+            ? (Loc.T("Install Pulsar Battery?"),
+                Loc.T("To start with Windows, the app needs a permanent place on your PC. It moves there and restarts."),
+                Loc.T("Install"))
+            : isUpdate
+                ? (Loc.T("Update the installed version?"),
+                    Loc.T("An installed version already starts with Windows. This one replaces it and restarts."),
+                    Loc.T("Update"))
+                : (Loc.T("Replace the current startup version?"),
+                    Loc.T("Windows already starts another copy of Pulsar Battery. This one takes its place, moves to a permanent folder and restarts."),
+                    Loc.T("Replace"));
+
+        var content = new StackPanel { Spacing = 16 };
+        content.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap });
+        if (current is not null && !isUpdate)
+        {
+            content.Children.Add(CreatePathFact(Loc.T("Current startup version"), current));
+        }
+
+        content.Children.Add(CreatePathFact(Loc.T("Moves from"), source));
+        content.Children.Add(CreatePathFact(Loc.T("Moves to"), target));
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = titleText,
-            PrimaryButtonText = primaryButtonText,
+            // Dialogs open outside the page and would otherwise ignore the chosen app theme.
+            RequestedTheme = ActualTheme,
+            Title = title,
+            Content = content,
+            PrimaryButtonText = action,
             CloseButtonText = Loc.T("Cancel"),
             DefaultButton = ContentDialogButton.Primary,
-            Content = new TextBlock
-            {
-                Text = string.Format(
-                    Loc.T("To enable autostart reliably, Pulsar Battery must be installed in a stable location.\n\n{0}If you continue:\n1. Only this executable is copied to:\n{1}\n\n2. Windows autostart is registered for that installed executable.\n3. The current executable is closed and deleted:\n{2}"),
-                    autostartSection, installedExeTargetPath, sourceExe),
-                TextWrapping = TextWrapping.Wrap
-            }
         };
 
-        var result = await dialog.ShowAsync();
-        return result == ContentDialogResult.Primary;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private static StackPanel CreatePathFact(string label, string path)
+    {
+        var fact = new StackPanel { Spacing = 2 };
+        fact.Children.Add(new TextBlock { Text = label, Style = (Style)Application.Current.Resources["DetailLabelStyle"] });
+        fact.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        return fact;
     }
 
     private static bool ArePathsEqual(string? left, string? right)
@@ -616,38 +747,12 @@ public sealed partial class SettingsPage : Page
 
         try
         {
-            var fullLeft = Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var fullRight = Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            return string.Equals(fullLeft, fullRight, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
             return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
         }
-    }
-
-    private Task ShowErrorDialogAsync(string message)
-    {
-        ShowInstallInfoBar(InfoBarSeverity.Error, Loc.T("Installation failed"), message);
-        return Task.CompletedTask;
-    }
-
-    private Task ShowBundledBuildRequiredDialogAsync()
-    {
-        ShowInstallInfoBar(
-            InfoBarSeverity.Informational,
-            Loc.T("Autostart unavailable"),
-            Loc.T("Autostart can only be enabled from a bundled single-file PulsarBattery.exe. Please launch the published single-file build and try again."));
-        return Task.CompletedTask;
-    }
-
-    private void ShowInstallInfoBar(InfoBarSeverity severity, string title, string message)
-    {
-        InstallInfoBar.IsOpen = false;
-        InstallInfoBar.Severity = severity;
-        InstallInfoBar.Title = title;
-        InstallInfoBar.Message = message;
-        InstallInfoBar.IsOpen = true;
     }
 
     private void ApplyStartWithWindowsToggleState(bool value)
@@ -666,15 +771,81 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private async void GitHubCard_Click(object sender, RoutedEventArgs e)
+    private void ShowMessage(InfoBar infoBar, InfoBarSeverity severity, string title, string message)
+    {
+        if (!IsLoaded)
+        {
+            return;
+        }
+
+        // Reopening makes screen readers announce a repeated result.
+        infoBar.IsOpen = false;
+        infoBar.Severity = severity;
+        infoBar.Title = title;
+        infoBar.Message = message;
+        infoBar.IsOpen = true;
+        BringIntoView(infoBar);
+    }
+
+    private static void BringIntoView(InfoBar infoBar)
+    {
+        // A bar that was collapsed until now has no size to scroll to yet.
+        infoBar.UpdateLayout();
+        infoBar.StartBringIntoView(new BringIntoViewOptions
+        {
+            TargetRect = new Rect(0, 0, infoBar.ActualWidth, infoBar.ActualHeight + 24),
+        });
+    }
+
+    // The toolkit hardcodes this tooltip in English, and a chevron explains itself.
+    private static void RemoveChevronTooltip(DependencyObject node)
+    {
+        if (node is ContentControl { Name: "ExpandCollapseChevronBorder" } chevron)
+        {
+            ToolTipService.SetToolTip(chevron, null);
+            return;
+        }
+
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+        {
+            RemoveChevronTooltip(VisualTreeHelper.GetChild(node, i));
+        }
+    }
+
+    private void LinkCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string uri })
+        {
+            OpenUri(uri);
+        }
+    }
+
+    private static async void OpenUri(string uri)
     {
         try
         {
-            await Launcher.LaunchUriAsync(new Uri("https://github.com/darthsoup/PulsarBattery"));
+            if (!await Launcher.LaunchUriAsync(new Uri(uri)))
+            {
+                Log.Warn(nameof(SettingsPage), $"Windows did not open {uri}");
+            }
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[SettingsPage] GitHubCard_Click: {ex.Message}");
+            Log.Error(nameof(SettingsPage), ex);
+        }
+    }
+
+    private void DataFolderCard_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PulsarBattery");
+            Directory.CreateDirectory(folder);
+            using var process = Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Log.Error(nameof(SettingsPage), ex);
         }
     }
 }

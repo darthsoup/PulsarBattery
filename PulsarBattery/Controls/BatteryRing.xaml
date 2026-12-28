@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="PulsarBattery.Controls.BatteryRing"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid x:Name="Root">
+        <Grid.Resources>
+            <!-- Scale, rotation and opacity run on the compositor and cost no UI-thread frames. -->
+            <Storyboard x:Name="PulseStoryboard">
+                <DoubleAnimation Storyboard.TargetName="PulseScale" Storyboard.TargetProperty="ScaleX" From="1" To="1.24" Duration="0:0:1.6">
+                    <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="PulseScale" Storyboard.TargetProperty="ScaleY" From="1" To="1.24" Duration="0:0:1.6">
+                    <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="PulseWave" Storyboard.TargetProperty="Opacity" From="0.7" To="0" Duration="0:0:1.6" />
+                <DoubleAnimation Storyboard.TargetName="EchoScale" Storyboard.TargetProperty="ScaleX" BeginTime="0:0:0.22" From="1" To="1.16" Duration="0:0:1.6">
+                    <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="EchoScale" Storyboard.TargetProperty="ScaleY" BeginTime="0:0:0.22" From="1" To="1.16" Duration="0:0:1.6">
+                    <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="EchoWave" Storyboard.TargetProperty="Opacity" BeginTime="0:0:0.22" From="0.4" To="0" Duration="0:0:1.6" />
+            </Storyboard>
+            <Storyboard x:Name="BeamStoryboard" RepeatBehavior="Forever">
+                <DoubleAnimation Storyboard.TargetName="BeamRotation" Storyboard.TargetProperty="Angle" From="0" To="360" Duration="0:0:3.2" />
+                <DoubleAnimation Storyboard.TargetName="BeamGlow" Storyboard.TargetProperty="Opacity" From="0" To="0.36" Duration="0:0:1.6" AutoReverse="True">
+                    <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+            </Storyboard>
+            <!-- Not a VisualTransition: that fades the old color and applies the new one only at its end. -->
+            <Storyboard x:Name="RelightStoryboard">
+                <DoubleAnimation Storyboard.TargetName="FormerLight" Storyboard.TargetProperty="Opacity" From="1" To="0" Duration="0:0:0.5" />
+                <DoubleAnimation Storyboard.TargetName="Light" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.5" />
+            </Storyboard>
+            <!-- Store artwork carries a size label in its corner; the round fill crops it and enlarges the mouse. -->
+            <ScaleTransform x:Key="PictureCrop" CenterX="0.5" CenterY="0.5" ScaleX="1.08" ScaleY="1.08" />
+        </Grid.Resources>
+
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="LevelStates">
+                <VisualState x:Name="NormalLevel" />
+                <VisualState x:Name="ChargingLevel">
+                    <VisualState.Setters>
+                        <Setter Target="LevelArc.Stroke" Value="{ThemeResource PulsarRingChargingBrush}" />
+                        <Setter Target="PulseWave.Stroke" Value="{ThemeResource PulsarGlowChargingBrush}" />
+                        <Setter Target="EchoWave.Stroke" Value="{ThemeResource PulsarGlowChargingBrush}" />
+                        <Setter Target="Glow.Fill" Value="{ThemeResource PulsarDialChargingBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="LowLevel">
+                    <VisualState.Setters>
+                        <Setter Target="LevelArc.Stroke" Value="{ThemeResource PulsarRingLowBrush}" />
+                        <Setter Target="PulseWave.Stroke" Value="{ThemeResource PulsarGlowLowBrush}" />
+                        <Setter Target="EchoWave.Stroke" Value="{ThemeResource PulsarGlowLowBrush}" />
+                        <Setter Target="Glow.Fill" Value="{ThemeResource PulsarDialLowBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="StaleLevel">
+                    <VisualState.Setters>
+                        <Setter Target="LevelArc.Stroke" Value="{ThemeResource PulsarRingStaleBrush}" />
+                        <Setter Target="PulseWave.Stroke" Value="{ThemeResource PulsarGlowStaleBrush}" />
+                        <Setter Target="EchoWave.Stroke" Value="{ThemeResource PulsarGlowStaleBrush}" />
+                        <Setter Target="Glow.Fill" Value="{ThemeResource PulsarDialStaleBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
+        <Viewbox Stretch="Uniform">
+            <Grid Width="248" Height="248">
+                <Ellipse x:Name="EchoWave" Width="228" Height="228" Opacity="0" StrokeThickness="1.5"
+                         Stroke="{ThemeResource PulsarGlowNormalBrush}" RenderTransformOrigin="0.5,0.5">
+                    <Ellipse.RenderTransform><ScaleTransform x:Name="EchoScale" /></Ellipse.RenderTransform>
+                </Ellipse>
+                <Ellipse x:Name="PulseWave" Width="228" Height="228" Opacity="0" StrokeThickness="2"
+                         Stroke="{ThemeResource PulsarGlowNormalBrush}" RenderTransformOrigin="0.5,0.5">
+                    <Ellipse.RenderTransform><ScaleTransform x:Name="PulseScale" /></Ellipse.RenderTransform>
+                </Ellipse>
+
+                <Ellipse Width="228" Height="228" StrokeThickness="12" Stroke="{ThemeResource PulsarRingTrackBrush}" />
+
+                <!-- The color before a state change, only visible while the new one fades in above it. -->
+                <Grid x:Name="FormerLight" Opacity="0">
+                    <Ellipse x:Name="FormerGlow" Width="196" Height="196" Opacity="0.3" />
+                    <Path x:Name="FormerArc" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                        <Path.Data>
+                            <PathGeometry>
+                                <PathFigure StartPoint="124,16" IsFilled="False">
+                                    <ArcSegment x:Name="FormerSegment" Point="124,16" Size="108,108" SweepDirection="Clockwise" />
+                                </PathFigure>
+                            </PathGeometry>
+                        </Path.Data>
+                    </Path>
+                </Grid>
+                <Grid x:Name="Light">
+                    <Ellipse x:Name="Glow" Width="196" Height="196" Opacity="0.3" Fill="{ThemeResource PulsarDialNormalBrush}" />
+                    <Path x:Name="LevelArc" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          Stroke="{ThemeResource PulsarRingNormalBrush}">
+                        <Path.Data>
+                            <PathGeometry>
+                                <PathFigure StartPoint="124,16" IsFilled="False">
+                                    <ArcSegment x:Name="LevelSegment" Point="124,16" Size="108,108" SweepDirection="Clockwise" />
+                                </PathFigure>
+                            </PathGeometry>
+                        </Path.Data>
+                    </Path>
+                </Grid>
+
+                <!-- The rotating light a pulsar is named for: a 70 degree arc that fades out behind its head.
+                     The breathing glow belongs to it, so both fade out together when charging ends. -->
+                <Grid x:Name="Beam" Opacity="0" IsHitTestVisible="False">
+                    <Grid.OpacityTransition><ScalarTransition Duration="0:0:0.4" /></Grid.OpacityTransition>
+                    <Ellipse x:Name="BeamGlow" Width="196" Height="196" Opacity="0" Fill="{ThemeResource PulsarDialChargingBrush}" />
+                    <Grid RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform><RotateTransform x:Name="BeamRotation" /></Grid.RenderTransform>
+                        <Path StrokeThickness="12" StrokeEndLineCap="Round" Data="M 22.51,87.06 A 108,108 0 0 1 124,16">
+                            <Path.Stroke>
+                                <LinearGradientBrush MappingMode="Absolute" StartPoint="38,103" EndPoint="124,16">
+                                    <GradientStop Offset="0" Color="{ThemeResource PulsarRingBeamFadeColor}" />
+                                    <GradientStop Offset="1" Color="{ThemeResource PulsarRingBeamColor}" />
+                                </LinearGradientBrush>
+                            </Path.Stroke>
+                        </Path>
+                    </Grid>
+                </Grid>
+
+                <Grid x:Name="DeviceHost" Width="196" Height="196">
+                    <Grid.OpacityTransition><ScalarTransition Duration="0:0:0.3" /></Grid.OpacityTransition>
+                    <FontIcon x:Name="DeviceGlyph" Glyph="&#xE962;" FontSize="72"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}">
+                        <FontIcon.OpacityTransition><ScalarTransition Duration="0:0:0.45" /></FontIcon.OpacityTransition>
+                    </FontIcon>
+                    <!-- Two layers take turns, so the picture on show stays until the next one has faded in. -->
+                    <Ellipse x:Name="FirstPicture" Opacity="0">
+                        <Ellipse.OpacityTransition><ScalarTransition /></Ellipse.OpacityTransition>
+                        <Ellipse.Fill>
+                            <ImageBrush x:Name="FirstBrush" Stretch="UniformToFill" RelativeTransform="{StaticResource PictureCrop}" />
+                        </Ellipse.Fill>
+                    </Ellipse>
+                    <Ellipse x:Name="SecondPicture" Opacity="0">
+                        <Ellipse.OpacityTransition><ScalarTransition /></Ellipse.OpacityTransition>
+                        <Ellipse.Fill>
+                            <ImageBrush x:Name="SecondBrush" Stretch="UniformToFill" RelativeTransform="{StaticResource PictureCrop}" />
+                        </Ellipse.Fill>
+                    </Ellipse>
+                </Grid>
+            </Grid>
+        </Viewbox>
+    </Grid>
+</UserControl>
