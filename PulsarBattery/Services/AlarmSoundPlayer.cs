@@ -7,9 +7,11 @@ namespace PulsarBattery.Services;
 
 internal sealed record AlarmAudioOutput(string Id, bool IsEnabled, Func<Uri, IAlarmPlayback> CreatePlayback);
 
+/// <summary>One sound on one output. Ends with exactly one of the two events.</summary>
 internal interface IAlarmPlayback : IDisposable
 {
     event EventHandler? Completed;
+    event EventHandler? Failed;
     void Play();
 }
 
@@ -18,17 +20,30 @@ internal sealed class AlarmSoundPlayer(
     Func<Uri, IAlarmPlayback> createDefaultPlayback) : IDisposable
 {
     private readonly object _gate = new();
-    private readonly HashSet<IAlarmPlayback> _playbacks = new(ReferenceEqualityComparer.Instance);
+
+    // Each playback with the way to start the fallback sound on the same output, or null when none is left.
+    private readonly Dictionary<IAlarmPlayback, Func<IAlarmPlayback>?> _playbacks = new(ReferenceEqualityComparer.Instance);
     private long _generation;
+    private bool _isStarting;
+    private bool _wasHeard;
     private bool _disposed;
     private Task _pendingStart = Task.CompletedTask;
+
+    /// <summary>An alarm that <see cref="Play"/> accepted failed on every output, so nobody heard it.</summary>
+    public event EventHandler? Silent;
+
+    public bool IsPlaying
+    {
+        get { lock (_gate) return _isStarting || _playbacks.Count > 0; }
+    }
 
     internal Task PendingStart
     {
         get { lock (_gate) return _pendingStart; }
     }
 
-    public bool Play(Uri soundUri, bool allOutputs)
+    /// <summary>Plays the sound once. An output that cannot play it gets one try with the fallback sound.</summary>
+    public bool Play(Uri soundUri, bool allOutputs, Uri? fallbackUri = null)
     {
         lock (_gate)
         {
@@ -38,20 +53,22 @@ internal sealed class AlarmSoundPlayer(
             }
 
             StopLocked();
-            var generation = _generation;
+            fallbackUri = fallbackUri == soundUri ? null : fallbackUri;
             if (!allOutputs)
             {
                 _pendingStart = Task.CompletedTask;
-                return TryStartLocked(soundUri, createDefaultPlayback, generation);
+                return TryStartLocked(createDefaultPlayback, soundUri, fallbackUri);
             }
 
             // Enumeration must not block the UI or delay Stop while Windows resolves endpoints.
-            _pendingStart = Task.Run(() => PlayOnAllOutputsAsync(soundUri, generation));
+            _isStarting = true;
+            var generation = _generation;
+            _pendingStart = Task.Run(() => PlayOnAllOutputsAsync(soundUri, fallbackUri, generation));
             return true;
         }
     }
 
-    private async Task PlayOnAllOutputsAsync(Uri soundUri, long generation)
+    private async Task PlayOnAllOutputsAsync(Uri soundUri, Uri? fallbackUri, long generation)
     {
         IReadOnlyList<AlarmAudioOutput> outputs;
         try
@@ -80,32 +97,42 @@ internal sealed class AlarmSoundPlayer(
                     return;
                 }
 
-                started |= TryStartLocked(soundUri, output.CreatePlayback, generation);
+                started |= TryStartLocked(output.CreatePlayback, soundUri, fallbackUri);
             }
         }
 
-        if (!started)
+        bool isSilent;
+        lock (_gate)
         {
-            lock (_gate)
+            if (_disposed || generation != _generation)
             {
-                TryStartLocked(soundUri, createDefaultPlayback, generation);
+                return;
             }
+
+            if (!started)
+            {
+                TryStartLocked(createDefaultPlayback, soundUri, fallbackUri);
+            }
+
+            _isStarting = false;
+            isSilent = IsSilentLocked();
         }
+
+        RaiseIfSilent(isSilent);
     }
 
-    private bool TryStartLocked(Uri soundUri, Func<Uri, IAlarmPlayback> createPlayback, long generation)
-    {
-        if (_disposed || generation != _generation)
-        {
-            return false;
-        }
+    private bool TryStartLocked(Func<Uri, IAlarmPlayback> createPlayback, Uri soundUri, Uri? fallbackUri) =>
+        TryStartLocked(() => createPlayback(soundUri), fallbackUri is null ? null : () => createPlayback(fallbackUri));
 
+    private bool TryStartLocked(Func<IAlarmPlayback> createPlayback, Func<IAlarmPlayback>? createFallback)
+    {
         IAlarmPlayback? playback = null;
         try
         {
-            playback = createPlayback(soundUri);
+            playback = createPlayback();
             playback.Completed += OnPlaybackCompleted;
-            _playbacks.Add(playback);
+            playback.Failed += OnPlaybackFailed;
+            _playbacks.Add(playback, createFallback);
             playback.Play();
             return true;
         }
@@ -118,7 +145,7 @@ internal sealed class AlarmSoundPlayer(
                 ReleasePlayback(playback);
             }
 
-            return false;
+            return createFallback is not null && TryStartLocked(createFallback, null);
         }
     }
 
@@ -128,8 +155,42 @@ internal sealed class AlarmSoundPlayer(
         {
             if (sender is IAlarmPlayback playback && _playbacks.Remove(playback))
             {
+                _wasHeard = true;
                 ReleasePlayback(playback);
             }
+        }
+    }
+
+    private void OnPlaybackFailed(object? sender, EventArgs e)
+    {
+        bool isSilent;
+        lock (_gate)
+        {
+            if (sender is not IAlarmPlayback playback || !_playbacks.Remove(playback, out var createFallback))
+            {
+                return;
+            }
+
+            ReleasePlayback(playback);
+            if (createFallback is not null)
+            {
+                TryStartLocked(createFallback, null);
+            }
+
+            isSilent = IsSilentLocked();
+        }
+
+        RaiseIfSilent(isSilent);
+    }
+
+    private bool IsSilentLocked() => !_isStarting && !_wasHeard && _playbacks.Count == 0;
+
+    // Never inside the lock: the subscriber takes its own lock before it calls into this class.
+    private void RaiseIfSilent(bool isSilent)
+    {
+        if (isSilent)
+        {
+            Silent?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -144,7 +205,9 @@ internal sealed class AlarmSoundPlayer(
     private void StopLocked()
     {
         _generation++;
-        var playbacks = new List<IAlarmPlayback>(_playbacks);
+        _isStarting = false;
+        _wasHeard = false;
+        var playbacks = new List<IAlarmPlayback>(_playbacks.Keys);
         _playbacks.Clear();
         foreach (var playback in playbacks)
         {
@@ -157,10 +220,11 @@ internal sealed class AlarmSoundPlayer(
         try
         {
             playback.Completed -= OnPlaybackCompleted;
+            playback.Failed -= OnPlaybackFailed;
         }
         catch (Exception ex)
         {
-            Log.Warn(nameof(AlarmSoundPlayer), $"Removing audio completion handler failed: {ex.Message}");
+            Log.Warn(nameof(AlarmSoundPlayer), $"Removing audio end handlers failed: {ex.Message}");
         }
 
         try

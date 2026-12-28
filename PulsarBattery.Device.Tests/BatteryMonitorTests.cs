@@ -7,6 +7,7 @@ namespace PulsarBattery.Device.Tests;
 public sealed class BatteryMonitorTests
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ShortLoopDelay = TimeSpan.FromMilliseconds(5);
 
     [Fact]
     public async Task LockChecksImmediatelyDespiteLongRegularPollInterval()
@@ -63,22 +64,345 @@ public sealed class BatteryMonitorTests
     }
 
     [Theory]
-    [InlineData(null, false)]
-    [InlineData(-1, false)]
-    [InlineData(101, false)]
-    [InlineData(25, true)]
-    public async Task UnavailableInvalidOrChargingReadStopsSoundWithoutAlerting(int? percentage, bool charging)
+    [InlineData(null)]
+    [InlineData(-1)]
+    [InlineData(101)]
+    public async Task UnavailableOrInvalidReadAtARegularCheckSilencesTheWarningAndKeepsItsToast(int? percentage)
     {
-        await using var fixture = new MonitorFixture();
-        fixture.Monitor.OnWorkstationLockChanged(true);
+        await using var fixture = new MonitorFixture { IsWarningSounding = true };
         fixture.Monitor.Start();
         var read = await fixture.NextReadAsync();
-        read.Complete(percentage is int value ? Status(value, charging) : null);
+        read.Complete(percentage is int value ? Status(value) : null);
         await fixture.WaitForSoundStopAsync();
         await fixture.DisposeAsync();
 
         Assert.Empty(fixture.Alerts);
+        Assert.Equal(0, fixture.ClearCount);
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(true, 60)]
+    [InlineData(false, 0)]
+    public async Task MissedReadNeitherSilencesTheAlarmOfAUserWhoLeftNorEndsTheExtraChecks(bool locked, int elapsedSeconds)
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        if (locked)
+        {
+            fixture.Monitor.OnWorkstationLockChanged(true);
+        }
+
+        fixture.Monitor.Start();
+        var firstRead = await fixture.NextReadAsync();
+        fixture.IsWarningSounding = true;
+        fixture.Clock.Advance(TimeSpan.FromSeconds(elapsedSeconds));
+        firstRead.Complete(Status(4));
+        await fixture.NextAlertAsync();
+
+        await fixture.CompleteReadsAsync(null, null, Status(4));
+        Assert.Equal(0, fixture.SoundStopCount);
+
+        await fixture.CompleteReadsAsync(Status(4, charging: true));
+        await fixture.WaitForClearAsync();
+        Assert.Single(fixture.Alerts);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(63)]
+    public async Task ReadWithoutASoundingWarningLeavesATestAlarmAlone(int? percentage)
+    {
+        await using var fixture = new MonitorFixture();
+        fixture.Monitor.Start();
+        var read = await fixture.NextReadAsync();
+        read.Complete(percentage is int value ? Status(value) : null);
+        await fixture.WaitForEvaluationAsync(read.Number);
+        await fixture.DisposeAsync();
+
+        Assert.Equal(0, fixture.SoundStopCount);
+        Assert.Equal(0, fixture.ClearCount);
+    }
+
+    [Theory]
+    [InlineData(25, true, 1)]
+    [InlineData(33, false, 1)]
+    [InlineData(32, false, 0)]
+    public async Task ChargingOrClearRecoveryWithdrawsTheWarning(int percentage, bool charging, int expectedClears)
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1 };
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        fixture.Monitor.Start();
+        (await fixture.NextReadAsync()).Complete(Status(25));
+        await fixture.NextAlertAsync();
+        fixture.Monitor.OnWorkstationLockChanged(false);
+
+        await fixture.CompleteReadsAsync(Status(percentage, charging), Status(percentage, charging));
+        await fixture.DisposeAsync();
+
+        Assert.Single(fixture.Alerts);
+        Assert.Equal(expectedClears, fixture.ClearCount);
+    }
+
+    [Theory]
+    [InlineData(7, 0)]
+    [InlineData(8, 1)]
+    [InlineData(30, 1)]
+    public async Task WarningIsWithdrawnOnceTheLevelIsClearlyAboveItsOwnThreshold(int percentage, int expectedClears)
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1 };
+        fixture.Monitor.Start();
+
+        await fixture.CompleteReadsAsync(Status(4), Status(percentage), Status(percentage), Status(percentage));
+        await fixture.DisposeAsync();
+
+        Assert.Equal(5, Assert.Single(fixture.Alerts).Threshold);
+        Assert.Equal(expectedClears, fixture.ClearCount);
+    }
+
+    [Fact]
+    public async Task WithdrawnWarningStillDelaysLockRemindersButNotTheNextCriticalWarning()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1, AlertCooldownMinutes = 24 * 60 };
+        fixture.Monitor.Start();
+        await fixture.CompleteReadsAsync(Status(4), Status(8));
+
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        await fixture.CompleteReadsAsync(Status(8));
+        fixture.Monitor.OnWorkstationLockChanged(false);
+        await fixture.CompleteReadsAsync(Status(4), Status(4));
+        await fixture.DisposeAsync();
+
+        Assert.Equal([(4, 5), (4, 5)], fixture.Alerts.Select(alert => (alert.Status.Percentage, alert.Threshold)));
+        Assert.Equal(1, fixture.ClearCount);
+    }
+
+    [Fact]
+    public async Task ACabledMouseThatAnswersWhileTheWarnedOneSleepsDoesNotWithdrawTheWarning()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1 };
+        var other = Status(60) with { Model = "Other mouse", Connection = ConnectionKind.Dongle };
+        var cabled = other with { IsCharging = true, Connection = ConnectionKind.Wired };
+        fixture.Monitor.Start();
+
+        await fixture.CompleteReadsAsync(Status(4), cabled, Status(4), cabled, Status(4));
+        Assert.Equal((1, 0), (fixture.Alerts.Count, fixture.ClearCount));
+
+        await fixture.CompleteReadsAsync(other, other);
+        Assert.Equal((1, 1), (fixture.Alerts.Count, fixture.ClearCount));
+    }
+
+    [Fact]
+    public async Task UnlockSilencesTheWarning()
+    {
+        await using var fixture = new MonitorFixture();
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        fixture.Monitor.Start();
+        (await fixture.NextReadAsync()).Complete(Status(25));
+        await fixture.NextAlertAsync();
+        fixture.IsWarningSounding = true;
+
+        fixture.Monitor.OnWorkstationLockChanged(false);
+
         Assert.Equal(1, fixture.SoundStopCount);
+        Assert.Equal(0, fixture.ClearCount);
+    }
+
+    [Fact]
+    public async Task SoundingWarningKeepsALockedSessionPollingUntilTheMouseCharges()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        fixture.Monitor.Start();
+        var firstRead = await fixture.NextReadAsync();
+        fixture.IsWarningSounding = true;
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        firstRead.Complete(Status(25));
+        await fixture.NextAlertAsync();
+
+        await fixture.CompleteReadsAsync(Status(25), Status(24, charging: true));
+        await fixture.WaitForClearAsync();
+
+        Assert.Single(fixture.Alerts);
+    }
+
+    [Fact]
+    public async Task LockedSessionStopsPollingAfterTheLockWindowWhenNothingSounds()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        fixture.Monitor.Start();
+        var read = await fixture.NextReadAsync();
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        read.Complete(Status(80));
+
+        await fixture.WaitForLoopsAsync(3);
+
+        Assert.Equal(1, fixture.ReadCount);
+    }
+
+    [Fact]
+    public async Task RiseAboveTheActiveThresholdSilencesTheWarningAndKeepsItsToast()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        fixture.Monitor.Start();
+        (await fixture.NextReadAsync()).Complete(Status(4));
+        await fixture.NextAlertAsync();
+        fixture.IsWarningSounding = true;
+
+        await fixture.CompleteReadsAsync(Status(5));
+        await fixture.WaitForSoundStopAsync();
+
+        Assert.Equal(0, fixture.ClearCount);
+    }
+
+    [Fact]
+    public async Task ExtraChecksWhileAWarningSoundsNeverRestartItEvenWithoutACooldown()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        fixture.Settings = fixture.Settings with { AlertCooldownMinutes = 0 };
+        fixture.Monitor.Start();
+        (await fixture.NextReadAsync()).Complete(Status(4));
+        await fixture.NextAlertAsync();
+        fixture.IsWarningSounding = true;
+
+        await fixture.CompleteReadsAsync(Status(4), Status(4), Status(4));
+        await fixture.DisposeAsync();
+
+        Assert.Single(fixture.Alerts);
+    }
+
+    [Fact]
+    public async Task ExtraChecksDoNotPostponeTheRegularCheck()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        fixture.Monitor.Start();
+        (await fixture.NextReadAsync()).Complete(Status(4));
+        await fixture.NextAlertAsync();
+        fixture.IsWarningSounding = true;
+
+        for (var i = 0; i < 2; i++)
+        {
+            var extraRead = await fixture.NextReadAsync();
+            fixture.Clock.Advance(TimeSpan.FromMinutes(fixture.Settings.PollIntervalMinutes / 2));
+            extraRead.Complete(Status(4));
+        }
+
+        Assert.Single(fixture.Alerts);
+        await fixture.CompleteReadsAsync(Status(4));
+        await fixture.NextAlertAsync();
+    }
+
+    [Fact]
+    public async Task AMissedCheckIsRepeatedAfterAMinuteHoweverLongTheIntervalIs()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        fixture.Monitor.Start();
+        await fixture.CompleteReadsAsync([null]);
+        await fixture.WaitForLoopsAsync(2);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        await fixture.CompleteReadsAsync(Status(4));
+        Assert.Equal(4, (await fixture.NextAlertAsync()).Status.Percentage);
+        await fixture.WaitForLoopsAsync(1);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        await fixture.WaitForLoopsAsync(3);
+        Assert.Equal(2, fixture.ReadCount);
+    }
+
+    [Fact]
+    public async Task LockDuringAnExtraCheckStillGetsItsReminder()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay);
+        fixture.Settings = fixture.Settings with { AlertCooldownMinutes = 0 };
+        fixture.Monitor.Start();
+        (await fixture.NextReadAsync()).Complete(Status(4));
+        await fixture.NextAlertAsync();
+        fixture.IsWarningSounding = true;
+        var extraRead = await fixture.NextReadAsync();
+
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        extraRead.Complete(Status(4));
+
+        Assert.Equal(30, (await fixture.NextAlertAsync()).Threshold);
+    }
+
+    [Fact]
+    public async Task FirstCriticalWarningIgnoresTheCooldownOfALockReminder()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1, AlertCooldownMinutes = 24 * 60 };
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        fixture.Monitor.Start();
+        var lockRead = await fixture.NextReadAsync();
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        lockRead.Complete(Status(25));
+        Assert.Equal(30, (await fixture.NextAlertAsync()).Threshold);
+
+        fixture.Monitor.OnWorkstationLockChanged(false);
+        await fixture.CompleteReadsAsync(Status(5), Status(3), Status(2), Status(5), Status(4));
+        await fixture.DisposeAsync();
+
+        Assert.Equal([25, 3], fixture.Alerts.Select(alert => alert.Status.Percentage));
+        Assert.Equal(5, fixture.Alerts.Last().Threshold);
+    }
+
+    [Theory]
+    [InlineData(30, 30, false)]
+    [InlineData(30, 32, false)]
+    [InlineData(30, 33, true)]
+    [InlineData(99, 99, false)]
+    [InlineData(99, 100, true)]
+    public async Task OnlyAClearRecoveryEndsTheCooldown(int threshold, int recovery, bool warnsAgain)
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with
+        {
+            PollIntervalMinutes = 1,
+            AlertThresholdUnlockedPercent = threshold,
+            AlertThresholdLockedPercent = threshold,
+        };
+        fixture.Monitor.Start();
+
+        await fixture.CompleteReadsAsync(Status(threshold - 1), Status(recovery), Status(threshold - 1));
+        await fixture.DisposeAsync();
+
+        Assert.Equal(warnsAgain ? 2 : 1, fixture.Alerts.Count);
+    }
+
+    [Fact]
+    public async Task StartInALockedSessionGivesNoReminderUntilTheNextLock()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay, readSessionLockState: true);
+        fixture.Monitor.Start();
+        await fixture.WaitForLoopsAsync(3);
+        Assert.Equal(0, fixture.ReadCount);
+
+        fixture.SessionLockState = false;
+        await fixture.CompleteReadsAsync(Status(25));
+        Assert.Empty(fixture.Alerts);
+
+        fixture.SessionLockState = true;
+        await fixture.CompleteReadsAsync(Status(25));
+        Assert.Equal(30, (await fixture.NextAlertAsync()).Threshold);
+    }
+
+    [Fact]
+    public async Task LockEventCountsEvenWhenTheSessionStateWasNeverReadable()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay, readSessionLockState: true) { SessionLockState = null };
+        fixture.Monitor.Start();
+        await fixture.CompleteReadsAsync(Status(25));
+
+        fixture.Monitor.OnWorkstationLockChanged(true);
+        await fixture.CompleteReadsAsync(Status(25));
+
+        Assert.Equal(30, (await fixture.NextAlertAsync()).Threshold);
     }
 
     [Fact]
@@ -131,6 +455,25 @@ public sealed class BatteryMonitorTests
 
         Assert.Equal(2, fixture.Alerts.Count);
         Assert.Equal(3, fixture.ReadCount);
+    }
+
+    [Fact]
+    public async Task WarningThatWasLostAfterAcceptanceIsRepeatedDespiteTheCooldown()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1, AlertCooldownMinutes = 24 * 60 };
+        fixture.Monitor.Start();
+        await fixture.CompleteReadsAsync(Status(4), Status(4));
+
+        var read = await fixture.NextReadAsync();
+        Assert.Single(fixture.Alerts);
+        fixture.WasWarningLost = true;
+        read.Complete(Status(4));
+        await fixture.WaitForEvaluationAsync(read.Number);
+        await fixture.CompleteReadsAsync(Status(4), Status(4));
+        await fixture.DisposeAsync();
+
+        Assert.Equal(2, fixture.Alerts.Count);
     }
 
     [Fact]
@@ -204,27 +547,53 @@ public sealed class BatteryMonitorTests
         private readonly Channel<int> _evaluations = Channel.CreateUnbounded<int>();
         private readonly Channel<Alert> _alerts = Channel.CreateUnbounded<Alert>();
         private readonly Channel<bool> _soundStops = Channel.CreateUnbounded<bool>();
+        private readonly Channel<bool> _clears = Channel.CreateUnbounded<bool>();
+        private readonly Channel<bool> _loops = Channel.CreateUnbounded<bool>();
         private readonly ConcurrentBag<ReadRequest> _allReads = [];
-        private readonly AppSettings _settings = new() { PollIntervalMinutes = 120 };
         private int _readCount;
         private int _lastEvaluation;
         private int _soundStopCount;
+        private int _clearCount;
         private int _disposed;
+        private volatile bool _isWarningSounding;
+        private volatile bool _wasWarningLost;
+        private volatile object? _sessionLockState = true;
+        private volatile AppSettings _settings = new() { PollIntervalMinutes = 120 };
 
-        public MonitorFixture()
+        public MonitorFixture(TimeSpan? loopDelay = null, bool readSessionLockState = false)
         {
-            Monitor = new BatteryMonitor(Read, GetSettings, Notify, StopSound, Clock);
+            Monitor = new BatteryMonitor(
+                Read, GetSettings, Notify, StopSound, Clear, CheckWarningSounding, () => _wasWarningLost,
+                readSessionLockState ? () => (bool?)_sessionLockState : null,
+                timeProvider: Clock, loopDelay: loopDelay);
         }
 
         public BatteryMonitor Monitor { get; }
         public ManualClock Clock { get; } = new();
         public ConcurrentQueue<Alert> Alerts { get; } = new();
         public bool AcceptNotifications { get; set; } = true;
+        public bool PollEveryLoop { get; init; }
         public int ReadCount => Volatile.Read(ref _readCount);
         public int SoundStopCount => Volatile.Read(ref _soundStopCount);
+        public int ClearCount => Volatile.Read(ref _clearCount);
+        public AppSettings Settings { get => _settings; set => _settings = value; }
+        public bool IsWarningSounding { get => _isWarningSounding; set => _isWarningSounding = value; }
+        public bool WasWarningLost { set => _wasWarningLost = value; }
+        public bool? SessionLockState { get => (bool?)_sessionLockState; set => _sessionLockState = value; }
 
         public async Task<ReadRequest> NextReadAsync()
             => await _reads.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout);
+
+        /// <summary>Answers one read per status and waits until the last one is evaluated.</summary>
+        public async Task CompleteReadsAsync(params PulsarBatteryReader.BatteryStatus?[] statuses)
+        {
+            foreach (var status in statuses)
+            {
+                var read = await NextReadAsync();
+                read.Complete(status);
+                await WaitForEvaluationAsync(read.Number);
+            }
+        }
 
         public async Task<Alert> NextAlertAsync()
             => await _alerts.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout);
@@ -243,6 +612,23 @@ public sealed class BatteryMonitorTests
         public async Task WaitForSoundStopAsync()
         {
             await _soundStops.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout);
+        }
+
+        public async Task WaitForClearAsync()
+        {
+            await _clears.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout);
+        }
+
+        public async Task WaitForLoopsAsync(int count)
+        {
+            while (_loops.Reader.TryRead(out _))
+            {
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                await _loops.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout);
+            }
         }
 
         public async ValueTask DisposeAsync()
@@ -287,6 +673,7 @@ public sealed class BatteryMonitorTests
         private bool Notify(PulsarBatteryReader.BatteryStatus status, int threshold)
         {
             var accepted = AcceptNotifications;
+            _wasWarningLost = false;
             var alert = new Alert(status, threshold);
             Alerts.Enqueue(alert);
             _alerts.Writer.TryWrite(alert);
@@ -297,6 +684,24 @@ public sealed class BatteryMonitorTests
         {
             Interlocked.Increment(ref _soundStopCount);
             _soundStops.Writer.TryWrite(true);
+        }
+
+        private void Clear()
+        {
+            Interlocked.Increment(ref _clearCount);
+            _clears.Writer.TryWrite(true);
+        }
+
+        // An idle loop ends up here on the monitor's own thread, so advancing the clock cannot race with a check.
+        private bool CheckWarningSounding()
+        {
+            _loops.Writer.TryWrite(true);
+            if (PollEveryLoop)
+            {
+                Clock.Advance(TimeSpan.FromMinutes(1));
+            }
+
+            return _isWarningSounding;
         }
     }
 }
