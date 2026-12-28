@@ -101,9 +101,6 @@ internal static class HidHelpers
         }
     }
 
-    public static IEnumerable<HidDevice> EnumerateDevices(int vendorId, Func<HidDevice, bool>? filter = null)
-    {
-        var devices = DeviceList.Local.GetHidDevices(vendorId);
-        return filter is null ? devices : devices.Where(filter);
-    }
+    public static IEnumerable<HidDevice> EnumerateDevices(int vendorId) =>
+        DeviceList.Local.GetHidDevices(vendorId);
 }

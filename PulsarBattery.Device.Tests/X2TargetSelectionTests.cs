@@ -16,6 +16,26 @@ public sealed class X2TargetSelectionTests
         Assert.False(backend.ApplySettings(new DeviceSettings(Dpi: 800), false));
     }
 
+    [Theory]
+    [InlineData(WirelessProductId, false)]
+    [InlineData(WiredProductId, true)]
+    public void NextToASleepingMouseASilentPairIsAskedBrieflyUntilItAnswersAgain(int productId, bool identifies)
+    {
+        var sleeping = new FakeLegacyMouse { Battery = 4, Online = false };
+        sleeping.Reader = new FakeHidDevice(0x25A7, WirelessProductId, "a", sleeping, input: 17, feature: 17);
+        var used = new FakeLegacyMouse { Battery = 80, Silent = true, Identifies = identifies };
+        used.Reader = new FakeHidDevice(0x25A7, productId, "b", used, input: 17, feature: 17);
+        var backend = new X2V1Backend(_ => [sleeping.Reader, used.Reader]);
+        Assert.Equal(4, backend.ReadBatteryStatus(debug: false)?.Percentage);
+        var requests = used.Requests;
+
+        Assert.Equal(4, backend.ReadBatteryStatus(debug: false)?.Percentage);
+        Assert.InRange(used.Requests - requests, 1, requests / 3);
+
+        used.Silent = false;
+        Assert.Equal(80, backend.ReadBatteryStatus(debug: false)?.Percentage);
+    }
+
     [Fact]
     public void EmptyEnumerationHasNoTarget()
         => Assert.Null(X2V1Backend.SelectSettingsTarget([]));
@@ -162,6 +182,97 @@ public sealed class X2TargetSelectionTests
         ], new("writer", "reader"));
 
         Assert.Null(target);
+    }
+
+    [Fact]
+    public void ProbingStartsWithThePairThatAnsweredLast()
+    {
+        X2V1Backend.Endpoint[] endpoints =
+        [
+            new("shared", WirelessProductId, 17, 17),
+            new("reader-a", WirelessProductId, 0, 17),
+            new("reader-b", WirelessProductId, 0, 17),
+        ];
+
+        Assert.Equal(
+            [new("shared", "shared"), new("shared", "reader-a"), new("shared", "reader-b")],
+            X2V1Backend.OrderProbeTargets(endpoints, lastTarget: null, []));
+        Assert.Equal(
+            [new("shared", "reader-b"), new("shared", "shared"), new("shared", "reader-a")],
+            X2V1Backend.OrderProbeTargets(endpoints, new("SHARED", "READER-B"), []));
+        Assert.Equal(
+            [new("shared", "shared"), new("shared", "reader-a"), new("shared", "reader-b")],
+            X2V1Backend.OrderProbeTargets(endpoints, new("unplugged", "unplugged"), []));
+    }
+
+    [Fact]
+    public void ProbingSkipsCollectionsTooShortForAFrame()
+    {
+        var targets = X2V1Backend.OrderProbeTargets([
+            new("writer", WirelessProductId, 17, 0),
+            new("mouse", WirelessProductId, 0, 8),
+            new("consumer control", WirelessProductId, 0, 15),
+            new("lighting", WirelessProductId, 8, 0),
+            new("reader", WirelessProductId, 0, 17),
+        ], lastTarget: null, []);
+
+        Assert.Equal([new("writer", "reader")], targets);
+    }
+
+    [Theory]
+    [InlineData(17, 0, 16)]
+    [InlineData(64, 0, 64)]
+    [InlineData(0, 17, 17)]
+    [InlineData(2, 17, 17)]
+    public void ProbingKeepsEveryCollectionThatCouldCarryAFrame(int featureLength, int outputLength, int inputLength)
+    {
+        var targets = X2V1Backend.OrderProbeTargets([
+            new("candidate", WirelessProductId, featureLength, inputLength, outputLength),
+        ], lastTarget: null, []);
+
+        Assert.Equal([new("candidate", "candidate")], targets);
+    }
+
+    [Fact]
+    public void ProbingAsksTheCableFirstUnlessItWasSilentAndNeverMixesItWithTheReceiver()
+    {
+        X2V1Backend.Endpoint[] endpoints =
+        [
+            new("receiver writer", WirelessProductId, 17, 0),
+            new("receiver reader", WirelessProductId, 0, 17),
+            new("cable writer", WiredProductId, 17, 0),
+            new("cable reader", WiredProductId, 0, 17),
+        ];
+        X2V1Backend.Target receiver = new("receiver writer", "receiver reader");
+        X2V1Backend.Target cable = new("cable writer", "cable reader");
+
+        Assert.Equal([cable, receiver], X2V1Backend.OrderProbeTargets(endpoints, receiver, []));
+        Assert.Equal([receiver, cable], X2V1Backend.OrderProbeTargets(endpoints, receiver, [cable]));
+        Assert.Equal([cable, receiver], X2V1Backend.OrderProbeTargets(endpoints, receiver, [receiver, cable]));
+    }
+
+    [Fact]
+    public void ACableThatStaysSilentCostsItsTimeoutsOnce()
+    {
+        var used = new FakeLegacyMouse { Battery = 30, ConnectionCode = Legacy17Protocol.Connection1K };
+        used.Reader = new FakeHidDevice(0x25A7, WirelessProductId, "receiver", used, input: 17, feature: 17);
+        var silent = new FakeHidDevice(0x25A7, WiredProductId, "cable", new FakeLegacyMouse { Silent = true }, input: 17, feature: 17);
+        List<FakeHidDevice> devices = [silent, used.Reader];
+        var backend = new X2V1Backend(_ => devices);
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal(30, backend.ReadBatteryStatus(debug: false)?.Percentage);
+            Assert.Equal(1, silent.OpenCount);
+        }
+
+        // Unplugging the cable forgets the silence, so a mouse that is plugged in later is asked first again.
+        devices.Remove(silent);
+        backend.ReadBatteryStatus(debug: false);
+        var charging = new FakeLegacyMouse { Battery = 31, Charging = true, ConnectionCode = Legacy17Protocol.ConnectionWired };
+        charging.Reader = new FakeHidDevice(0x25A7, WiredProductId, "cable", charging, input: 17, feature: 17);
+        devices.Add(charging.Reader);
+
+        Assert.Equal(31, backend.ReadBatteryStatus(debug: false)?.Percentage);
     }
 
     [Fact]

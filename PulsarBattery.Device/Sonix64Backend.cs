@@ -18,6 +18,7 @@ public sealed class Sonix64Backend : IHidBackend
         [new DeviceValueRange(50, 26_000, 1)];
 
     private readonly DeviceDescriptor _descriptor;
+    private readonly Func<int, IEnumerable<HidDevice>> _enumerateDevices;
 
     // Firmware never changes while the app runs and a failed Query costs ~900ms, so read it once and
     // stop retrying after a few misses rather than paying that on every 5s poll tick.
@@ -29,8 +30,14 @@ public sealed class Sonix64Backend : IHidBackend
     private int _firmwareAttemptsLeft = 3;
 
     public Sonix64Backend(DeviceDescriptor descriptor)
+        : this(descriptor, HidHelpers.EnumerateDevices)
+    {
+    }
+
+    internal Sonix64Backend(DeviceDescriptor descriptor, Func<int, IEnumerable<HidDevice>> enumerateDevices)
     {
         _descriptor = descriptor;
+        _enumerateDevices = enumerateDevices;
     }
 
     public string Name => _descriptor.Model;
@@ -69,14 +76,16 @@ public sealed class Sonix64Backend : IHidBackend
         });
     }
 
-    public DeviceSettings? ReadSettings(bool debug) => ReadSettingsSnapshot(debug)?.Values;
-
     public DeviceSettingsSnapshot? ReadSettingsSnapshot(bool debug)
     {
-        _settingsDevicePath = null;
-        _writableFields = DeviceSettingField.None;
         return WithConfigInterface(debug, allowDeviceSwitch: false, (stream, dbg) =>
         {
+            // A sleeping mouse lets every register run into its full retry budget, about ten seconds in total.
+            if (Sonix64Protocol.ReadBatteryPercent(stream, dbg) is null)
+            {
+                return null;
+            }
+
             var settings = new DeviceSettings(
                 PollingRateHz: Sonix64Protocol.ReadPollingRateHz(stream, dbg),
                 DebounceMs: Sonix64Protocol.ReadDebounceMs(stream, dbg),
@@ -126,6 +135,13 @@ public sealed class Sonix64Backend : IHidBackend
 
         var result = WithConfigInterface(debug, allowDeviceSwitch: false, (stream, dbg) =>
         {
+            // The DPI register has no stage argument: a write always lands on the stage that is active now.
+            if (changes.Dpi is not null
+                && changes.GetDpiTargetStage(Sonix64Protocol.ReadDpiStage(stream, dbg)) is null)
+            {
+                return (object)false;
+            }
+
             if (changes.MotionSync is bool motionSync && !Sonix64Protocol.WriteMotionSync(stream, motionSync, dbg))
             {
                 return (object)false;
@@ -151,8 +167,7 @@ public sealed class Sonix64Backend : IHidBackend
                 return (object)false;
             }
 
-            // A failed stage switch must stop the batch before DPI can target the previous stage.
-            if (changes.DpiStage is int stage && !Sonix64Protocol.WriteDpiStage(stream, stage, dbg))
+            if (changes.Dpi is null && changes.DpiStage is int stage && !Sonix64Protocol.WriteDpiStage(stream, stage, dbg))
             {
                 return (object)false;
             }
@@ -191,7 +206,7 @@ public sealed class Sonix64Backend : IHidBackend
         if (settings.PollingRateHz is int polling && !PollingRates.Contains(polling)) fields &= ~DeviceSettingField.PollingRate;
         if (settings.DebounceMs is int debounce && debounce is < 0 or > 30) fields &= ~DeviceSettingField.Debounce;
         if (settings.Dpi is int dpi && !DpiRanges.Any(range => range.Contains(dpi))) fields &= ~DeviceSettingField.Dpi;
-        if (settings.DpiStage is int stage && stage is < 1 or > 8) fields &= ~DeviceSettingField.DpiStage;
+        if (settings.DpiStage is not (>= 1 and <= 8)) fields &= ~(DeviceSettingField.DpiStage | DeviceSettingField.Dpi);
         if (settings.LodMm10 is int lod && !LodValues.Contains(lod)) fields &= ~DeviceSettingField.Lod;
         return fields;
     }
@@ -241,7 +256,8 @@ public sealed class Sonix64Backend : IHidBackend
         Func<HidStream, bool, T?> read)
         where T : class
     {
-        var candidates = HidHelpers.EnumerateDevices(_descriptor.VendorId, IsCandidate)
+        var candidates = _enumerateDevices(_descriptor.VendorId)
+            .Where(IsCandidate)
             .Where(device => allowDeviceSwitch
                              || _lastDevicePath is null
                              || string.Equals(
