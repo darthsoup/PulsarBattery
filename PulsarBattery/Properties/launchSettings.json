@@ -1,9 +1,6 @@
 {
   "profiles": {
-    "PulsarBattery (Package)": {
-      "commandName": "MsixPackage"
-    },
-    "PulsarBattery (Unpackaged)": {
+    "PulsarBattery": {
       "commandName": "Project"
     }
   }
