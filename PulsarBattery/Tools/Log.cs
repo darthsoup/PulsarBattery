@@ -13,6 +13,8 @@ internal static class Log
     private static readonly object Gate = new();
     private static string? _filePath;
 
+    public static bool IsVerbose => _filePath is not null;
+
     public static void Initialize(bool verboseFileLogging)
     {
         if (!verboseFileLogging)

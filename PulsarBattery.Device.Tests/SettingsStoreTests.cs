@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using PulsarBattery.Services;
 
 namespace PulsarBattery.Device.Tests;
@@ -8,6 +10,7 @@ public sealed class SettingsStoreTests : IDisposable
         Path.GetTempPath(), "PulsarBatterySettingsTests-" + Guid.NewGuid().ToString("N"));
 
     private string FilePath => Path.Combine(_directory, "settings.json");
+    private string BackupFilePath => FilePath + ".bak";
 
     [Theory]
     [InlineData(false)]
@@ -36,6 +39,26 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.False(settings.PlayAlarmOnAllAudioDevices);
         Assert.True(settings.EnableBeeps);
         Assert.Equal(@"C:\Sounds\battery.wav", settings.LowBatterySoundPath);
+    }
+
+    [Fact]
+    public async Task WindowPlacementSurvivesReload()
+    {
+        var settings = new AppSettings { Window = new WindowPlacement(-1500, 40, 1680, 1200, IsMaximized: true, Dpi: 144) };
+        await new SettingsStore(FilePath).SaveAsync(settings);
+
+        Assert.Equal(settings, await new SettingsStore(FilePath).TryLoadAsync());
+    }
+
+    [Fact]
+    public async Task PartialWindowPlacementIsReadAtNormalScale()
+    {
+        Directory.CreateDirectory(_directory);
+        await File.WriteAllTextAsync(FilePath, """{"Window":{"X":5,"Y":6,"Width":900,"Height":700}}""");
+
+        var settings = Assert.IsType<AppSettings>(await new SettingsStore(FilePath).TryLoadAsync());
+
+        Assert.Equal(new WindowPlacement(5, 6, 900, 700, IsMaximized: false, Dpi: 96), settings.Window);
     }
 
     [Fact]
@@ -85,6 +108,108 @@ public sealed class SettingsStoreTests : IDisposable
 
         Assert.Null(await new SettingsStore(FilePath).TryLoadAsync());
         Assert.Equal(json, await File.ReadAllTextAsync(FilePath));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData("{\"PollIntervalMinutes\":\"invalid\",\"AlertThresholdUnlockedPercent\":25}")]
+    public async Task FirstSaveAfterAMalformedLoadKeepsTheOriginalAsBackup(string json)
+    {
+        Directory.CreateDirectory(_directory);
+        await File.WriteAllTextAsync(FilePath, json);
+        var store = new SettingsStore(FilePath);
+        Assert.Null(await store.TryLoadAsync());
+
+        await store.SaveAsync(new AppSettings { Language = "de-DE" });
+        await store.SaveAsync(new AppSettings { Language = "en-US" });
+
+        Assert.Equal(json, await File.ReadAllTextAsync(BackupFilePath));
+        Assert.Equal("en-US", (await new SettingsStore(FilePath).TryLoadAsync())?.Language);
+        Assert.Empty(Directory.EnumerateFiles(_directory, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task ABrieflyLockedFileLoadsItsRealValues()
+    {
+        var settings = new AppSettings { AlertThresholdUnlockedPercent = 25, Language = "de-DE" };
+        await new SettingsStore(FilePath).SaveAsync(settings);
+        var held = new FileStream(FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var load = new SettingsStore(FilePath).TryLoadAsync();
+        await Task.Delay(1000);
+        await held.DisposeAsync();
+
+        Assert.Equal(settings, await load);
+    }
+
+    [Fact]
+    public async Task SettingsThatStayLockedDuringTheLoadSurviveAsBackup()
+    {
+        var settings = new AppSettings { AlertThresholdUnlockedPercent = 25 };
+        await new SettingsStore(FilePath).SaveAsync(settings);
+        var store = new SettingsStore(FilePath);
+        await using (new FileStream(FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Null(await store.TryLoadAsync());
+        }
+
+        await store.SaveAsync(new AppSettings());
+
+        Assert.Equal(settings, await new SettingsStore(BackupFilePath).TryLoadAsync());
+    }
+
+    [Fact]
+    public async Task SettingsWithoutReadPermissionAreKeptAndDoNotSpoilTheNextStart()
+    {
+        await new SettingsStore(FilePath).SaveAsync(new AppSettings { AlertThresholdUnlockedPercent = 25 });
+        SetReadPermission(FilePath, AccessControlType.Deny);
+        var firstStart = new SettingsStore(FilePath);
+        Assert.Null(await firstStart.TryLoadAsync());
+        await firstStart.SaveAsync(new AppSettings { AlertThresholdUnlockedPercent = 10 });
+
+        var secondStart = new SettingsStore(FilePath);
+        Assert.Equal(10, (await secondStart.TryLoadAsync())?.AlertThresholdUnlockedPercent);
+        await secondStart.SaveAsync(new AppSettings { AlertThresholdUnlockedPercent = 15 });
+
+        SetReadPermission(BackupFilePath, AccessControlType.Allow);
+        Assert.Equal(25, (await new SettingsStore(BackupFilePath).TryLoadAsync())?.AlertThresholdUnlockedPercent);
+        Assert.Equal(15, (await new SettingsStore(FilePath).TryLoadAsync())?.AlertThresholdUnlockedPercent);
+    }
+
+    [Fact]
+    public async Task ABackupThatCannotBeReplacedDoesNotBlockSaving()
+    {
+        Directory.CreateDirectory(_directory);
+        await File.WriteAllTextAsync(FilePath, "{");
+        await File.WriteAllTextAsync(BackupFilePath, "older backup");
+        File.SetAttributes(BackupFilePath, FileAttributes.ReadOnly);
+        var store = new SettingsStore(FilePath);
+        Assert.Null(await store.TryLoadAsync());
+
+        await store.SaveAsync(new AppSettings { Language = "de-DE" });
+
+        File.SetAttributes(BackupFilePath, FileAttributes.Normal);
+        Assert.Equal("de-DE", (await new SettingsStore(FilePath).TryLoadAsync())?.Language);
+        Assert.Equal("older backup", await File.ReadAllTextAsync(BackupFilePath));
+        Assert.Empty(Directory.EnumerateFiles(_directory, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HealthyOrMissingSettingsNeedNoBackup(bool exists)
+    {
+        if (exists)
+        {
+            await new SettingsStore(FilePath).SaveAsync(new AppSettings { Language = "de-DE" });
+        }
+
+        var store = new SettingsStore(FilePath);
+        await store.TryLoadAsync();
+        await store.SaveAsync(new AppSettings { Language = "en-US" });
+
+        Assert.False(File.Exists(BackupFilePath));
     }
 
     [Fact]
@@ -160,6 +285,16 @@ public sealed class SettingsStoreTests : IDisposable
         var saved = await new SettingsStore(FilePath).TryLoadAsync();
         Assert.Contains(saved, candidates);
         Assert.Empty(Directory.EnumerateFiles(_directory, "*.tmp"));
+    }
+
+    private static void SetReadPermission(string path, AccessControlType type)
+    {
+        var file = new FileInfo(path);
+        var security = file.GetAccessControl();
+        var user = WindowsIdentity.GetCurrent().User!;
+        security.RemoveAccessRuleAll(new FileSystemAccessRule(user, FileSystemRights.ReadData, AccessControlType.Deny));
+        security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.ReadData, type));
+        file.SetAccessControl(security);
     }
 
     public void Dispose()

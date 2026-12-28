@@ -12,35 +12,31 @@ internal sealed class SettingsStore
     private const string SettingsFileName = "settings.json";
     private const string ApplicationFolderName = "PulsarBattery";
     private const string TemporaryFileExtension = ".tmp";
+    private const string BackupFileExtension = ".bak";
 
     // Concurrent MoveFileEx replacements can fail on Windows, even with unique source files.
     private static readonly SemaphoreSlim FileAccessLock = new(1, 1);
     private readonly string _filePath;
+    private bool _hasUnreadSettings;
 
     public SettingsStore(string? filePath = null)
     {
         _filePath = filePath ?? GetDefaultSettingsFilePath();
     }
 
+    /// <summary>Null when there are no settings yet or the file is unusable; the latter survives as a .bak copy.</summary>
     public async Task<AppSettings?> TryLoadAsync(CancellationToken cancellationToken = default)
     {
         await FileAccessLock.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            if (!File.Exists(_filePath))
-            {
-                return null;
-            }
-
-            await using var stream = new FileStream(
-                _filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
-                bufferSize: 4096, options: FileOptions.Asynchronous | FileOptions.SequentialScan);
-            var settings = await JsonSerializer.DeserializeAsync(
-                stream,
-                SettingsJsonContext.Default.AppSettings,
-                cancellationToken).ConfigureAwait(false);
-            return settings is null ? null : AppSettings.Sanitize(settings);
+            _hasUnreadSettings = false;
+            return await SafeFile.ReadAsync(() => ReadAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -48,14 +44,26 @@ internal sealed class SettingsStore
         }
         catch (Exception ex)
         {
-            // A corrupt or unreadable file falls back to defaults, but leave a trace.
             Log.Error(nameof(SettingsStore), ex);
+            _hasUnreadSettings = true;
             return null;
         }
         finally
         {
             FileAccessLock.Release();
         }
+    }
+
+    private async Task<AppSettings> ReadAsync(CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(
+            _filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+            bufferSize: 4096, options: FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var settings = await JsonSerializer.DeserializeAsync(
+            stream,
+            SettingsJsonContext.Default.AppSettings,
+            cancellationToken).ConfigureAwait(false);
+        return AppSettings.Sanitize(settings ?? throw new InvalidDataException("The settings file contains no settings."));
     }
 
     public async Task SaveAsync(AppSettings settings, CancellationToken cancellationToken = default)
@@ -82,7 +90,9 @@ internal sealed class SettingsStore
         {
             await WriteToTemporaryFileAsync(settings, temporaryFilePath, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            ReplaceFileWithTemporary(temporaryFilePath);
+            // Settings that could not be read may still be good, so the first save keeps them as a backup.
+            SafeFile.Replace(temporaryFilePath, _filePath, _hasUnreadSettings ? _filePath + BackupFileExtension : null);
+            _hasUnreadSettings = false;
         }
         finally
         {
@@ -105,12 +115,6 @@ internal sealed class SettingsStore
         await JsonSerializer.SerializeAsync(stream, settings, SettingsJsonContext.Default.AppSettings, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
         stream.Flush(flushToDisk: true);
-    }
-
-    private void ReplaceFileWithTemporary(string temporaryFilePath)
-    {
-        // Move is atomic; Copy + Delete could leave a torn settings file on crash.
-        File.Move(temporaryFilePath, _filePath, overwrite: true);
     }
 
     private void EnsureDirectoryExists()

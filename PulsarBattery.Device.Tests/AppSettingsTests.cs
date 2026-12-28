@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using PulsarBattery.Services;
+using PulsarBattery.Tools;
 
 namespace PulsarBattery.Device.Tests;
 
@@ -39,11 +42,22 @@ public sealed class AppSettingsTests
         Assert.Equal(1, result.PollIntervalMinutes);
         Assert.Equal(240, result.LogIntervalMinutes);
         Assert.Equal(0, result.AlertCooldownMinutes);
-        Assert.Equal(1, result.AlertThresholdUnlockedPercent);
+        Assert.Equal(0, result.AlertThresholdUnlockedPercent);
         Assert.Equal(100, result.AlertThresholdLockedPercent);
         Assert.Null(result.LowBatterySoundPath);
         Assert.Equal("de-DE", result.Language);
         Assert.Equal(result, AppSettings.Sanitize(result));
+    }
+
+    [Theory]
+    [InlineData(0, 800, 96)]
+    [InlineData(1120, -1, 96)]
+    [InlineData(1120, 800, 0)]
+    public void UnusableWindowPlacementIsForgotten(int width, int height, int dpi)
+    {
+        var result = AppSettings.Sanitize(new AppSettings { Window = new WindowPlacement(10, 10, width, height, Dpi: dpi) });
+
+        Assert.Null(result.Window);
     }
 
     [Fact]
@@ -65,8 +79,78 @@ public sealed class AppSettingsTests
     }
 
     [Fact]
+    public void FieldsMissingFromAnOlderFileGetTheirDefaults()
+    {
+        var customized = new AppSettings
+        {
+            PollIntervalMinutes = 2,
+            LogIntervalMinutes = 7,
+            AlertThresholdUnlockedPercent = 11,
+            AlertThresholdLockedPercent = 44,
+            EnableBeeps = false,
+            PlayAlarmOnAllAudioDevices = true,
+            LowBatterySoundPath = @"C:\Sounds\battery.wav",
+            AlertCooldownMinutes = 3,
+            MinimizeToTrayOnClose = false,
+            HasShownTrayHint = true,
+            ShowBatteryInTray = false,
+            Language = "de-DE",
+            Theme = AppSettings.DarkTheme,
+            Window = new WindowPlacement(1, 2, 800, 600, IsMaximized: true),
+        };
+        var complete = ToJson(customized);
+        var defaults = ToJson(new AppSettings());
+
+        Assert.Equal(new AppSettings(), Parse("{}"));
+        foreach (var name in complete.Select(property => property.Key))
+        {
+            var older = complete.DeepClone().AsObject();
+            older.Remove(name);
+            var expected = older.DeepClone().AsObject();
+            if (defaults[name] is { } value)
+            {
+                expected[name] = value.DeepClone();
+            }
+
+            Assert.False(JsonNode.DeepEquals(complete[name], defaults[name]), $"{name} must differ from its default here.");
+            Assert.True(JsonNode.DeepEquals(expected, ToJson(Parse(older.ToJsonString()))), $"{name} lost its default.");
+        }
+    }
+
+    [Theory]
+    [InlineData("light", "light")]
+    [InlineData(" Dark ", "dark")]
+    [InlineData("LIGHT", "light")]
+    [InlineData("auto", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void UnknownThemesFollowWindows(string? theme, string? expected)
+    {
+        Assert.Equal(expected, AppSettings.Sanitize(new AppSettings { Theme = theme }).Theme);
+    }
+
+    [Theory]
+    [InlineData(800, 600, true)]
+    [InlineData(1, 1, true)]
+    [InlineData(0, 600, false)]
+    [InlineData(800, 0, false)]
+    [InlineData(-800, 600, false)]
+    public void WindowBoundsWithoutAnAreaAreForgotten(int width, int height, bool isKept)
+    {
+        var window = new WindowPlacement(-1920, -40, width, height);
+
+        Assert.Equal(isKept ? window : null, AppSettings.Sanitize(new AppSettings { Window = window }).Window);
+    }
+
+    [Fact]
     public void UnsupportedLocaleFallsBackToSystemLanguage()
     {
         Assert.Null(AppSettings.Sanitize(new AppSettings { Language = "unsupported" }).Language);
     }
+
+    private static JsonObject ToJson(AppSettings settings) =>
+        JsonSerializer.SerializeToNode(settings, SettingsJsonContext.Default.AppSettings)!.AsObject();
+
+    private static AppSettings Parse(string json) =>
+        JsonSerializer.Deserialize(json, SettingsJsonContext.Default.AppSettings)!;
 }

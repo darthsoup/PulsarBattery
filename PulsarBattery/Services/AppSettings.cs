@@ -3,33 +3,36 @@ using System;
 
 namespace PulsarBattery.Services;
 
-internal sealed record AppSettings
+/// <summary>Window bounds in physical pixels at the given display DPI, as last left by the user.</summary>
+/// <param name="IsMaximized">The bounds are then the ones to go back to when the user restores the window.</param>
+internal sealed record WindowPlacement(int X, int Y, int Width, int Height, bool IsMaximized = false, int Dpi = 96);
+
+/// <summary>
+/// Defaults are constructor parameters because source-generated JSON ignores property initializers for missing fields.
+/// </summary>
+/// <param name="ShowBatteryInTray">True renders the battery percentage as the tray icon; false shows the app icon.</param>
+/// <param name="Language">Locale override (e.g. "de-DE"); null means follow the system language.</param>
+/// <param name="Theme">"light" or "dark"; null means follow the Windows app mode.</param>
+/// <param name="UntestedNoticeClosedFor">Model whose notice on the mouse page the user has closed.</param>
+internal sealed record AppSettings(
+    double PollIntervalMinutes = 1.0,
+    double LogIntervalMinutes = 5.0,
+    int AlertThresholdUnlockedPercent = 5,
+    int AlertThresholdLockedPercent = 30,
+    bool EnableBeeps = true,
+    bool PlayAlarmOnAllAudioDevices = false,
+    string? LowBatterySoundPath = null,
+    double AlertCooldownMinutes = 20.0,
+    bool MinimizeToTrayOnClose = true,
+    bool HasShownTrayHint = false,
+    bool ShowBatteryInTray = true,
+    string? Language = null,
+    string? Theme = null,
+    WindowPlacement? Window = null,
+    string? UntestedNoticeClosedFor = null)
 {
-    public double PollIntervalMinutes { get; init; } = 1.0;
-
-    public double LogIntervalMinutes { get; init; } = 5.0;
-
-    public int AlertThresholdUnlockedPercent { get; init; } = 5;
-
-    public int AlertThresholdLockedPercent { get; init; } = 30;
-
-    public bool EnableBeeps { get; init; } = true;
-
-    public bool PlayAlarmOnAllAudioDevices { get; init; } = false;
-
-    public string? LowBatterySoundPath { get; init; }
-
-    public double AlertCooldownMinutes { get; init; } = 20.0;
-
-    public bool MinimizeToTrayOnClose { get; init; } = true;
-
-    /// <summary>True renders the battery percentage as the tray icon; false shows the app icon.</summary>
-    public bool ShowBatteryInTray { get; init; } = true;
-
-    public bool StartWithWindows { get; init; } = false;
-
-    /// <summary>Locale override (e.g. "de-DE"); null means follow the system language.</summary>
-    public string? Language { get; init; }
+    public const string LightTheme = "light";
+    public const string DarkTheme = "dark";
 
     public static AppSettings CreateDefaultsFromEnvironment()
     {
@@ -52,15 +55,24 @@ internal sealed record AppSettings
         {
             PollIntervalMinutes = ClampFinite(settings.PollIntervalMinutes, 1, 120, 1),
             LogIntervalMinutes = ClampFinite(settings.LogIntervalMinutes, 1, 240, 5),
-            AlertThresholdUnlockedPercent = Math.Clamp(settings.AlertThresholdUnlockedPercent, 1, 100),
-            AlertThresholdLockedPercent = Math.Clamp(settings.AlertThresholdLockedPercent, 1, 100),
+            AlertThresholdUnlockedPercent = Math.Clamp(settings.AlertThresholdUnlockedPercent, 0, 100),
+            AlertThresholdLockedPercent = Math.Clamp(settings.AlertThresholdLockedPercent, 0, 100),
             AlertCooldownMinutes = ClampFinite(settings.AlertCooldownMinutes, 0, 24 * 60, 20),
             LowBatterySoundPath = string.IsNullOrWhiteSpace(settings.LowBatterySoundPath)
                 ? null
                 : settings.LowBatterySoundPath,
             Language = LocalizationService.NormalizeLocale(settings.Language),
+            Theme = NormalizeTheme(settings.Theme),
+            Window = settings.Window is { Width: > 0, Height: > 0, Dpi: > 0 } ? settings.Window : null,
         };
     }
+
+    internal static string? NormalizeTheme(string? theme) => theme?.Trim().ToLowerInvariant() switch
+    {
+        LightTheme => LightTheme,
+        DarkTheme => DarkTheme,
+        _ => null,
+    };
 
     private static double ClampFinite(double value, double minimum, double maximum, double fallback)
     {

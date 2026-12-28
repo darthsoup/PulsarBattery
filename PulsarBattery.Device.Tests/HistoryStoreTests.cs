@@ -11,8 +11,9 @@ public sealed class HistoryStoreTests : IDisposable
     private readonly string _directory = Path.Combine(
         Path.GetTempPath(), "PulsarBatteryHistoryTests-" + Guid.NewGuid().ToString("N"));
 
-    private string FilePath => Path.Combine(_directory, "history.json");
+    private string FilePath => Path.Combine(_directory, "readings.json");
     private string BackupFilePath => FilePath + ".bak";
+    private string EarlierFilePath => Path.Combine(_directory, "history.json");
 
     [Fact]
     public async Task MissingHistoryReturnsEmptyWithoutCreatingFiles()
@@ -22,12 +23,12 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task SaveKeepsNewestFiveHundredDistinctReadingsInDescendingOrder()
+    public async Task SaveKeepsTheNewestDistinctReadingsInDescendingOrder()
     {
-        var readings = Enumerable.Range(0, 520)
+        var readings = Enumerable.Range(0, HistoryStore.MaxEntries + 20)
             .Select(index => Reading(SampleTime.AddMinutes(index), index % 101))
             .ToList();
-        readings.Add(readings[519] with { Model = "  X2  " });
+        readings.Add(readings[^1] with { Model = "  X2  " });
         readings.Reverse();
         var store = new HistoryStore(FilePath);
 
@@ -35,9 +36,9 @@ public sealed class HistoryStoreTests : IDisposable
         var saved = JsonSerializer.Deserialize(
             await File.ReadAllTextAsync(FilePath), CompactJsonContext.Default.ListBatteryReading)!;
 
-        Assert.Equal(500, saved.Count);
         Assert.Equal(
-            Enumerable.Range(20, 500).Reverse().Select(index => Reading(SampleTime.AddMinutes(index), index % 101)),
+            Enumerable.Range(20, HistoryStore.MaxEntries).Reverse()
+                .Select(index => Reading(SampleTime.AddMinutes(index), index % 101)),
             saved);
         Assert.Equal(saved, await new HistoryStore(FilePath).LoadAsync());
         Assert.Empty(Directory.EnumerateFiles(_directory, "*.tmp"));
@@ -46,20 +47,140 @@ public sealed class HistoryStoreTests : IDisposable
     [Fact]
     public async Task LoadNormalizesUntrustedFilesBeforeApplyingTheHistoryLimit()
     {
-        var readings = Enumerable.Range(0, 520)
+        var readings = Enumerable.Range(0, HistoryStore.MaxEntries + 20)
             .Select(index => Reading(SampleTime.AddMinutes(index), index % 101))
             .ToList();
-        readings.AddRange(Enumerable.Repeat(readings[519], 30));
+        var newest = readings[^1];
+        readings.AddRange(Enumerable.Repeat(newest, 30));
         readings.Add(null!);
         readings.Add(Reading(SampleTime.AddYears(1), -1));
         await WriteReadingsAsync(FilePath, readings);
 
         var loaded = await new HistoryStore(FilePath).LoadAsync();
 
-        Assert.Equal(500, loaded.Count);
-        Assert.Equal(Reading(SampleTime.AddMinutes(519), 14), loaded[0]);
+        Assert.Equal(HistoryStore.MaxEntries, loaded.Count);
+        Assert.Equal(newest, loaded[0]);
         Assert.Equal(Reading(SampleTime.AddMinutes(20), 20), loaded[^1]);
         Assert.Equal(loaded.Count, loaded.Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData(1, 7)]
+    [InlineData(5, 28)]
+    public async Task WeeksOfHistorySurviveSavingAndLoading(int logIntervalMinutes, int days)
+    {
+        var start = SampleTime.AddDays(-days);
+        var count = days * 24 * 60 / logIntervalMinutes;
+        var readings = Enumerable.Range(0, count + 1)
+            .Select(index => Reading(start.AddMinutes(index * logIntervalMinutes), index % 101))
+            .ToList();
+        await new HistoryStore(FilePath).SaveAsync(readings);
+
+        var loaded = await new HistoryStore(FilePath).LoadAsync();
+
+        Assert.Equal(readings.Count, loaded.Count);
+        Assert.Equal(start, loaded[^1].Timestamp);
+    }
+
+    [Fact]
+    public void LongHistoriesAreSavedLessOftenThanShortOnes()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(15), HistoryStore.SaveInterval(0));
+        // Four days at the default log interval.
+        Assert.InRange(HistoryStore.SaveInterval(4 * 288), TimeSpan.FromSeconds(50), TimeSpan.FromSeconds(60));
+        Assert.Equal(TimeSpan.FromMinutes(10), HistoryStore.SaveInterval(HistoryStore.MaxEntries));
+    }
+
+    [Fact]
+    public async Task AFullHistoryWithLongModelNamesStaysReadable()
+    {
+        var model = new string('X', 256);
+        var readings = Enumerable.Range(0, HistoryStore.MaxEntries)
+            .Select(index => Reading(SampleTime.AddMinutes(index)) with { Model = model })
+            .ToList();
+
+        await new HistoryStore(FilePath).SaveAsync(readings);
+
+        Assert.Equal(HistoryStore.MaxEntries, (await new HistoryStore(FilePath).LoadAsync()).Count);
+    }
+
+    [Fact]
+    public async Task ABrieflyLockedFileLoadsInsteadOfTheOlderBackup()
+    {
+        var current = Reading(SampleTime.AddMinutes(1), 79);
+        var store = new HistoryStore(FilePath);
+        await store.SaveAsync(new[] { Reading(SampleTime, 80) });
+        await store.SaveAsync(new[] { current });
+        var held = new FileStream(FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var load = new HistoryStore(FilePath).LoadAsync();
+        await Task.Delay(200);
+        await held.DisposeAsync();
+
+        Assert.Equal(current, Assert.Single(await load));
+    }
+
+    [Fact]
+    public async Task ReadingsThatWereLockedDuringTheLoadJoinTheNextSaves()
+    {
+        var older = Reading(SampleTime, 80);
+        var latest = Reading(SampleTime.AddMinutes(1), 79);
+        await WriteReadingsAsync(FilePath, [latest, older]);
+        var store = new HistoryStore(FilePath);
+        var next = Reading(SampleTime.AddMinutes(2), 78);
+        await using (Lock(FilePath))
+        {
+            Assert.Empty(await store.LoadAsync());
+            await Assert.ThrowsAnyAsync<IOException>(() => store.SaveAsync([next]));
+        }
+
+        await store.SaveAsync([next]);
+        Assert.Equal([next, latest, older], await new HistoryStore(FilePath).LoadAsync());
+
+        var last = Reading(SampleTime.AddMinutes(3), 77);
+        await store.SaveAsync([last, next]);
+        Assert.Equal([last, next, latest, older], await new HistoryStore(FilePath).LoadAsync());
+
+        await store.SaveAsync([]);
+        await store.SaveAsync([last]);
+        Assert.Equal([last], await new HistoryStore(FilePath).LoadAsync());
+    }
+
+    [Fact]
+    public async Task ALockedPrimaryLosesNothingThatTheBackupLacks()
+    {
+        var older = Reading(SampleTime, 80);
+        var latest = Reading(SampleTime.AddMinutes(1), 79);
+        await WriteReadingsAsync(BackupFilePath, [older]);
+        await WriteReadingsAsync(FilePath, [latest, older]);
+        var store = new HistoryStore(FilePath);
+        await using (Lock(FilePath))
+        {
+            Assert.Equal([older], await store.LoadAsync());
+        }
+
+        var next = Reading(SampleTime.AddMinutes(2), 78);
+        await store.SaveAsync([next, older]);
+
+        Assert.Equal([next, latest, older], await new HistoryStore(FilePath).LoadAsync());
+    }
+
+    [Fact]
+    public async Task ABackupThatCannotBeReplacedDoesNotBlockSaving()
+    {
+        var older = Reading(SampleTime, 80);
+        var latest = Reading(SampleTime.AddMinutes(1), 79);
+        await WriteReadingsAsync(BackupFilePath, [older]);
+        await WriteReadingsAsync(FilePath, [older]);
+        File.SetAttributes(BackupFilePath, FileAttributes.ReadOnly);
+        var store = new HistoryStore(FilePath);
+        await store.LoadAsync();
+
+        await store.SaveAsync([latest, older]);
+
+        File.SetAttributes(BackupFilePath, FileAttributes.Normal);
+        Assert.Equal([latest, older], await new HistoryStore(FilePath).LoadAsync());
+        Assert.Empty(Directory.EnumerateFiles(_directory, "*.tmp"));
     }
 
     [Fact]
@@ -86,6 +207,50 @@ public sealed class HistoryStoreTests : IDisposable
         var loaded = await new HistoryStore(FilePath).LoadAsync();
 
         Assert.Equal(new[] { full, earliest with { Model = "X2" } }, loaded);
+    }
+
+    [Fact]
+    public async Task ReadingsFromTheFutureStayInTheFileUntilTheHistoryIsCleared()
+    {
+        var future = Reading(DateTimeOffset.UtcNow.AddDays(400));
+        await WriteReadingsAsync(FilePath, [future]);
+        var store = new HistoryStore(FilePath);
+        Assert.Empty(await store.LoadAsync());
+
+        var now = Reading(DateTimeOffset.UtcNow);
+        await store.SaveAsync([now]);
+        await store.SaveAsync([now]);
+
+        Assert.Equal([future, now], await ReadReadingsAsync(FilePath));
+        Assert.Equal([future, now], await ReadReadingsAsync(BackupFilePath));
+        Assert.Equal([now], await new HistoryStore(FilePath).LoadAsync());
+
+        await store.SaveAsync([]);
+        await store.SaveAsync([now]);
+        Assert.Equal([now], await ReadReadingsAsync(FilePath));
+    }
+
+    [Fact]
+    public async Task TheFileOfAnEarlierReleaseIsReadAtEveryStartAndOnlyRemovedByAClear()
+    {
+        var first = Reading(SampleTime, 80);
+        await WriteReadingsAsync(EarlierFilePath, [first]);
+        var store = new HistoryStore(FilePath);
+        Assert.Equal([first], await store.LoadAsync());
+        var second = Reading(SampleTime.AddMinutes(1), 79);
+        await store.SaveAsync([second, first]);
+        Assert.Equal([first], await ReadReadingsAsync(EarlierFilePath));
+
+        // The earlier release ran again in between and kept only its newest readings.
+        var third = Reading(SampleTime.AddMinutes(2), 78);
+        await WriteReadingsAsync(EarlierFilePath + ".bak", [first]);
+        await WriteReadingsAsync(EarlierFilePath, [third]);
+        store = new HistoryStore(FilePath);
+        Assert.Equal([third, second, first], await store.LoadAsync());
+
+        await store.SaveAsync([]);
+        Assert.Empty(await new HistoryStore(FilePath).LoadAsync());
+        Assert.Equal([FilePath], Directory.EnumerateFiles(_directory));
     }
 
     [Fact]
@@ -139,7 +304,7 @@ public sealed class HistoryStoreTests : IDisposable
     {
         var backup = Reading(SampleTime, 75);
         await WriteReadingsAsync(BackupFilePath, new[] { backup });
-        await File.WriteAllTextAsync(FilePath, "[" + new string(' ', 2 * 1024 * 1024) + "]");
+        await File.WriteAllTextAsync(FilePath, "[" + new string(' ', (int)HistoryStore.MaxFileSizeBytes) + "]");
 
         Assert.Equal(backup, Assert.Single(await new HistoryStore(FilePath).LoadAsync()));
     }
@@ -272,8 +437,13 @@ public sealed class HistoryStoreTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(_directory, "*.tmp"));
     }
 
+    private static FileStream Lock(string path) => new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
     private static BatteryReading Reading(DateTimeOffset timestamp, int percentage = 50) =>
         new(timestamp, percentage, false, "X2");
+
+    private static async Task<List<BatteryReading>> ReadReadingsAsync(string path) =>
+        JsonSerializer.Deserialize(await File.ReadAllTextAsync(path), CompactJsonContext.Default.ListBatteryReading)!;
 
     private async Task WriteReadingsAsync(string path, IEnumerable<BatteryReading> readings)
     {
