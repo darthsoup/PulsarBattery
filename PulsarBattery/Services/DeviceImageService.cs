@@ -23,8 +23,13 @@ internal static class DeviceImageService
 
     static DeviceImageService()
     {
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("PulsarBattery/0.3 (+https://github.com/darthsoup/PulsarBattery)");
+        var version = typeof(DeviceImageService).Assembly.GetName().Version?.ToString(3) ?? "0";
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd($"PulsarBattery/{version} (+https://github.com/darthsoup/PulsarBattery)");
     }
+
+    /// <summary>Doubles from 5 minutes up to 6 hours, so an offline PC does not ask on every battery check.</summary>
+    internal static TimeSpan RetryDelay(int failures) =>
+        TimeSpan.FromMinutes(Math.Min(6 * 60, 5 * Math.Pow(2, Math.Max(0, failures - 1))));
 
     public static Uri? GetPackagedImage(string model)
     {

@@ -29,6 +29,19 @@ public sealed class DeviceImageServiceTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, 5)]
+    [InlineData(1, 5)]
+    [InlineData(2, 10)]
+    [InlineData(3, 20)]
+    [InlineData(7, 320)]
+    [InlineData(8, 360)]
+    [InlineData(int.MaxValue, 360)]
+    public void RetriesSlowDownFromFiveMinutesToSixHours(int failures, int expectedMinutes)
+    {
+        Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), DeviceImageService.RetryDelay(failures));
+    }
+
+    [Theory]
     [InlineData("X2-CrazyLight.png")]
     [InlineData("X2v1.png")]
     [InlineData("X2v3-eS.png")]

@@ -1,30 +1,23 @@
-using H.NotifyIcon;
+using H.NotifyIcon.Core;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Controls;
 using PulsarBattery.Tools;
 using PulsarBattery.ViewModels;
 using System;
 using System.ComponentModel;
-using System.Globalization;
-using WinRT.Interop;
-using WinUIWindow = Microsoft.UI.Xaml.Window;
 
 namespace PulsarBattery.Services;
 
-internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyPropertyChanged
+internal sealed partial class TrayIcon : UserControl, IDisposable
 {
     private readonly TrayIconRenderer _renderer = new();
 
-    private WinUIWindow? _window;
     private MainViewModel? _viewModel;
     private DispatcherQueue? _dispatcherQueue;
     private DispatcherQueueTimer? _refreshTimer;
-    private H.NotifyIcon.Core.MessageWindow? _messageWindow;
+    private MessageWindow? _messageWindow;
     private bool _shellCreateRequested;
     private bool _disposed;
-
-    public event PropertyChangedEventHandler? PropertyChanged;
 
     public bool IsAvailable
     {
@@ -41,29 +34,20 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
         }
     }
 
-    public MainViewModel? ViewModel
-    {
-        get => _viewModel;
-        private set
-        {
-            _viewModel = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ViewModel)));
-        }
-    }
-
     public TrayIcon()
     {
         InitializeComponent();
 
         OpenMenuItem.Text = Loc.T("Open");
-        RefreshMenuItem.Text = Loc.T("Refresh battery status");
+        RefreshMenuItem.Text = Loc.T("Refresh");
+        SettingsMenuItem.Text = Loc.T("Settings");
         ExitMenuItem.Text = Loc.T("Exit");
 
-        TaskbarIcon.LeftClickCommand = new RelayCommand(ShowWindow);
-        OpenMenuItem.Command = new RelayCommand(ShowWindow);
+        TaskbarIcon.LeftClickCommand = new RelayCommand(App.ShowMainWindow);
+        OpenMenuItem.Command = new RelayCommand(App.ShowMainWindow);
         RefreshMenuItem.Command = new RelayCommand(RefreshBattery);
-        ExitMenuItem.Command = new RelayCommand(ExitApp);
-        UpdateMenuState();
+        SettingsMenuItem.Command = new RelayCommand(() => App.ShowMainWindow(openSettings: true));
+        ExitMenuItem.Command = new RelayCommand(App.ExitApplication);
     }
 
     public void ForceCreate(bool enablesEfficiencyMode = true)
@@ -82,27 +66,17 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
         UpdateTrayIcon(force: true);
     }
 
-    public void Initialize(WinUIWindow window, MainViewModel? viewModel = null)
+    public void Initialize(DispatcherQueue dispatcherQueue, MainViewModel viewModel)
     {
-        if (_disposed || _window is not null)
+        if (_disposed || _viewModel is not null)
         {
             return;
         }
 
-        _window = window;
-        _dispatcherQueue = window.DispatcherQueue;
-        ViewModel = viewModel;
-
-        // This control never enters a visual tree, so Loading never fires and x:Bind stays dormant.
-        // Kick the generated bindings by hand so the tooltip and menu rows track the view model.
-        Bindings.Update();
-
-        if (viewModel is not null)
-        {
-            viewModel.PropertyChanged += ViewModel_PropertyChanged;
-        }
-
-        UpdateMenuState();
+        _dispatcherQueue = dispatcherQueue;
+        _viewModel = viewModel;
+        viewModel.PropertyChanged += ViewModel_PropertyChanged;
+        UpdateTexts();
         UpdateTrayIcon(force: true);
 
         // Backstop for DPI/theme changes while asleep and for silent Shell_NotifyIcon failures (a commit
@@ -129,39 +103,65 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
         }
     }
 
+    /// <summary>Takes the icon off the taskbar at once, while the shutdown still saves its data.</summary>
+    public void Hide()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        // Keeps the refresh timer from bringing the icon back.
+        _shellCreateRequested = false;
+        TaskbarIcon.CloseContextMenu();
+        TaskbarIcon.TrayIcon.TryRemove();
+    }
+
     private void MessageWindow_IconRefreshNeeded(object? sender, EventArgs e)
     {
         // Raised on the message-loop thread; only marshal, do no work here.
         _dispatcherQueue?.TryEnqueue(HealTrayIcon);
     }
 
-    private void MessageWindow_KeyboardEventReceived(object? sender, H.NotifyIcon.Core.MessageWindow.KeyboardEventReceivedEventArgs e)
+    private void MessageWindow_KeyboardEventReceived(object? sender, MessageWindow.KeyboardEventReceivedEventArgs e)
     {
-        if (_disposed || e.KeyboardEvent != H.NotifyIcon.Core.KeyboardEvent.ContextMenu)
+        switch (e.KeyboardEvent)
+        {
+            // Enter and Space. Select must stay unhandled: a mouse click raises it next to LeftClickCommand.
+            case KeyboardEvent.KeySelect:
+                App.ShowMainWindow();
+                break;
+
+            // H.NotifyIcon 2.5.0-beta.3 still only raises an event for WM_CONTEXTMENU; open the flyout here.
+            case KeyboardEvent.ContextMenu:
+                _dispatcherQueue?.TryEnqueue(() => ShowMenu(e.Point));
+                break;
+        }
+    }
+
+    private void ShowMenu(System.Drawing.Point position)
+    {
+        if (_disposed)
         {
             return;
         }
 
-        // H.NotifyIcon 2.5.0-beta.3 still only raises an event for WM_CONTEXTMENU; open the flyout here.
-        _dispatcherQueue?.TryEnqueue(() =>
+        try
         {
-            if (_disposed)
-            {
-                return;
-            }
-
-            try
-            {
-                TaskbarIcon.ShowContextMenu(e.Point);
-            }
-            catch (Exception ex)
-            {
-                Log.Error(nameof(TrayIcon), ex);
-            }
-        });
+            TaskbarIcon.ShowContextMenu(position);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(nameof(TrayIcon), ex);
+        }
     }
 
-    private void RefreshTimer_Tick(DispatcherQueueTimer sender, object args) => HealTrayIcon();
+    private void RefreshTimer_Tick(DispatcherQueueTimer sender, object args)
+    {
+        HealTrayIcon();
+        // "Last seen 5 min ago" ages without any change in the view model.
+        UpdateTexts();
+    }
 
     /// <summary>
     /// Re-creates the shell icon if a NIM_ADD was lost. The library swallows those errors and nothing
@@ -193,9 +193,8 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.TrayIconState)
+            or nameof(MainViewModel.TrayTooltipText)
             or nameof(MainViewModel.CanRefresh)
-            or nameof(MainViewModel.DeviceStatusText)
-            or nameof(MainViewModel.LastUpdatedText)
             or nameof(MainViewModel.ModelName)
             or null or "")
         {
@@ -212,42 +211,45 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
 
     private void UpdateTrayPresentation()
     {
-        if (_disposed)
+        UpdateTexts();
+        UpdateTrayIcon();
+    }
+
+    private void UpdateTexts()
+    {
+        if (_disposed || _viewModel is not { } viewModel)
         {
             return;
         }
 
-        UpdateMenuState();
-        UpdateTrayIcon();
-    }
+        DeviceMenuItem.Text = viewModel.HasInitialData ? $"{viewModel.ModelName}: {viewModel.PercentageText}" : "Pulsar Battery";
+        StatusMenuItem.Text = viewModel.HasInitialData ? viewModel.EstimateText
+            : viewModel.NoDeviceFound ? Loc.T("No Pulsar mouse found")
+            : Loc.T("Looking for your mouse");
+        RefreshMenuItem.IsEnabled = viewModel.CanRefresh;
 
-    private void UpdateMenuState()
-    {
-        var viewModel = ViewModel;
-        var hasLiveData = viewModel?.TrayIconState.HasData == true;
-        ModelMenuItem.Text = viewModel?.HasInitialData == true ? viewModel.ModelName : "Pulsar Battery";
-        BatteryMenuItem.Text = hasLiveData
-            ? string.Format(CultureInfo.CurrentCulture, Loc.T("Battery: {0}%"), viewModel!.BatteryPercentage)
-            : Loc.T("Battery: --");
-        StatusMenuItem.Text = hasLiveData ? viewModel!.ChargingStateText : viewModel?.DeviceStatusText ?? Loc.T("No data yet");
-        LastUpdatedMenuItem.Text = $"{Loc.T("Last updated")}: {viewModel?.LastUpdatedText ?? Loc.T("No data yet")}";
-        RefreshMenuItem.IsEnabled = viewModel?.CanRefresh == true;
+        try
+        {
+            TaskbarIcon.ToolTipText = viewModel.TrayTooltipText;
+        }
+        catch (Exception ex)
+        {
+            // Explorer can be gone for a moment; the next changed text gets through again.
+            Log.Error(nameof(TrayIcon), $"tooltip update failed: {ex.Message}");
+        }
     }
 
     private void RefreshBattery()
     {
-        _dispatcherQueue?.TryEnqueue(() =>
+        if (_viewModel is { CanRefresh: true } viewModel)
         {
-            if (!_disposed && ViewModel?.CanRefresh == true)
-            {
-                ViewModel.RefreshNow();
-            }
-        });
+            viewModel.RefreshNow();
+        }
     }
 
     private void UpdateTrayIcon(bool force = false)
     {
-        if (_disposed || ViewModel is not { } viewModel)
+        if (_disposed || _viewModel is not { } viewModel)
         {
             return;
         }
@@ -277,35 +279,6 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
         }
     }
 
-    private void ShowWindow()
-    {
-        var window = _window;
-        window?.DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_disposed || global::PulsarBattery.App.IsExitRequested)
-            {
-                return;
-            }
-
-            // SecondWindow owns a separate flyout; close its host before transferring foreground focus.
-            TaskbarIcon.CloseContextMenu();
-            if (window is global::PulsarBattery.MainWindow mainWindow)
-            {
-                mainWindow.ShowAndActivate();
-                return;
-            }
-
-            EfficiencyMode.Set(false);
-
-            var hwnd = WindowNative.GetWindowHandle(window);
-            var appWindow = AppWindow.GetFromWindowId(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd));
-            appWindow?.Show();
-            window.Activate();
-        });
-    }
-
-    private static void ExitApp() => global::PulsarBattery.App.ExitApplication();
-
     public void Dispose()
     {
         if (_disposed)
@@ -318,6 +291,7 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
+            _viewModel = null;
         }
 
         if (_messageWindow is not null)
@@ -332,12 +306,9 @@ internal sealed partial class TrayIcon : UserControl, IDisposable, INotifyProper
         {
             _refreshTimer.Stop();
             _refreshTimer.Tick -= RefreshTimer_Tick;
+            _refreshTimer = null;
         }
-        _refreshTimer = null;
 
-        Bindings.StopTracking();
-        _viewModel = null;
-        _window = null;
         try
         {
             TaskbarIcon.Dispose();

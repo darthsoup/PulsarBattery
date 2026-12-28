@@ -5,6 +5,16 @@ namespace PulsarBattery.Device.Tests;
 public sealed class StartupRegistrationServiceTests
 {
     [Theory]
+    [InlineData(null, true)]
+    [InlineData(new byte[0], true)]
+    [InlineData(new byte[] { 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, true)]
+    [InlineData(new byte[] { 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, true)]
+    [InlineData(new byte[] { 0x03, 0, 0, 0, 0x4A, 0x1C, 0x7E, 0x2B, 0x90, 0x5D, 0xDB, 0x01 }, false)]
+    [InlineData(new byte[] { 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, false)]
+    public void RespectsStartupEntriesSwitchedOffInWindows(byte[]? approval, bool expected) =>
+        Assert.Equal(expected, StartupRegistrationService.IsApproved(approval));
+
+    [Theory]
     [InlineData("--background", true)]
     [InlineData("--tray", true)]
     [InlineData("--BACKGROUND", true)]

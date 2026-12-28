@@ -7,7 +7,6 @@
 
     <tb:TaskbarIcon
         x:Name="TaskbarIcon"
-        ToolTipText="{x:Bind ViewModel.TrayTooltipText, Mode=OneWay}"
         ContextMenuMode="SecondWindow"
         NoLeftClickDelay="True">
 
@@ -16,73 +15,92 @@
 
         <tb:TaskbarIcon.ContextFlyout>
             <!-- SecondWindow measures individual items; their MinWidth prevents clipped changing text.
-                 MenuFlyoutPresenterStyle is not copied to that host. -->
-            <MenuFlyout AreOpenCloseAnimationsEnabled="True">
+                 With animations on, Escape leaves its invisible window on the screen, swallowing clicks. -->
+            <MenuFlyout AreOpenCloseAnimationsEnabled="False">
+                <!-- Every item is forced to one 32 px line, so the header takes two. Both only inform, hence no disabled look. -->
                 <MenuFlyoutItem
-                    x:Name="ModelMenuItem"
+                    x:Name="DeviceMenuItem"
                     MinWidth="280"
+                    FontWeight="SemiBold"
                     IsEnabled="False">
+                    <MenuFlyoutItem.Resources>
+                        <ResourceDictionary>
+                            <ResourceDictionary.ThemeDictionaries>
+                                <ResourceDictionary x:Key="Default">
+                                    <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="TextFillColorPrimaryBrush" />
+                                </ResourceDictionary>
+                                <ResourceDictionary x:Key="Light">
+                                    <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="TextFillColorPrimaryBrush" />
+                                </ResourceDictionary>
+                                <ResourceDictionary x:Key="HighContrast">
+                                    <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="SystemColorWindowTextColorBrush" />
+                                </ResourceDictionary>
+                            </ResourceDictionary.ThemeDictionaries>
+                        </ResourceDictionary>
+                    </MenuFlyoutItem.Resources>
                     <MenuFlyoutItem.Icon>
-                        <FontIcon Glyph="&#xE962;" FontFamily="Segoe Fluent Icons"/>
+                        <FontIcon Glyph="&#xE962;" />
                     </MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
 
-                <MenuFlyoutItem
-                    x:Name="BatteryMenuItem"
-                    MinWidth="280"
-                    IsEnabled="False">
-                    <MenuFlyoutItem.Icon>
-                        <FontIcon Glyph="&#xEBAA;" FontFamily="Segoe Fluent Icons"/>
-                    </MenuFlyoutItem.Icon>
-                </MenuFlyoutItem>
-                
                 <MenuFlyoutItem
                     x:Name="StatusMenuItem"
                     MinWidth="280"
                     IsEnabled="False">
-                    <MenuFlyoutItem.Icon>
-                        <FontIcon Glyph="&#xEBAB;" FontFamily="Segoe Fluent Icons"/>
-                    </MenuFlyoutItem.Icon>
+                    <MenuFlyoutItem.Resources>
+                        <ResourceDictionary>
+                            <ResourceDictionary.ThemeDictionaries>
+                                <ResourceDictionary x:Key="Default">
+                                    <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="TextFillColorSecondaryBrush" />
+                                </ResourceDictionary>
+                                <ResourceDictionary x:Key="Light">
+                                    <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="TextFillColorSecondaryBrush" />
+                                </ResourceDictionary>
+                                <ResourceDictionary x:Key="HighContrast">
+                                    <StaticResource x:Key="MenuFlyoutItemForegroundDisabled" ResourceKey="SystemColorWindowTextColorBrush" />
+                                </ResourceDictionary>
+                            </ResourceDictionary.ThemeDictionaries>
+                        </ResourceDictionary>
+                    </MenuFlyoutItem.Resources>
                 </MenuFlyoutItem>
 
+                <MenuFlyoutSeparator />
+
                 <MenuFlyoutItem
-                    x:Name="LastUpdatedMenuItem"
-                    MinWidth="280"
-                    IsEnabled="False">
-                    <MenuFlyoutItem.Icon>
-                        <FontIcon Glyph="&#xE823;" FontFamily="Segoe Fluent Icons"/>
-                    </MenuFlyoutItem.Icon>
-                </MenuFlyoutItem>
-                
-                <MenuFlyoutSeparator/>
-                
-                <MenuFlyoutItem
-                    MinWidth="280"
-                    Text="Open"
                     x:Name="OpenMenuItem"
+                    MinWidth="280"
                     AccessKey="O">
                     <MenuFlyoutItem.Icon>
-                        <FontIcon Glyph="&#xE8A7;" FontFamily="Segoe Fluent Icons"/>
+                        <FontIcon Glyph="&#xE8A7;" />
                     </MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
 
                 <MenuFlyoutItem
                     x:Name="RefreshMenuItem"
                     MinWidth="280"
-                    Text="Refresh battery status"
                     AccessKey="R">
                     <MenuFlyoutItem.Icon>
-                        <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons"/>
+                        <FontIcon Glyph="&#xE72C;" />
                     </MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
 
                 <MenuFlyoutItem
+                    x:Name="SettingsMenuItem"
                     MinWidth="280"
-                    Text="Exit"
+                    AccessKey="S">
+                    <MenuFlyoutItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+
+                <MenuFlyoutSeparator />
+
+                <MenuFlyoutItem
                     x:Name="ExitMenuItem"
+                    MinWidth="280"
                     AccessKey="X">
                     <MenuFlyoutItem.Icon>
-                        <FontIcon Glyph="&#xE8BB;" FontFamily="Segoe Fluent Icons"/>
+                        <FontIcon Glyph="&#xE7E8;" />
                     </MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
             </MenuFlyout>
