@@ -287,7 +287,7 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(_directory, "*.tmp"));
     }
 
-    private static void SetReadPermission(string path, AccessControlType type)
+    internal static void SetReadPermission(string path, AccessControlType type)
     {
         var file = new FileInfo(path);
         var security = file.GetAccessControl();

@@ -382,6 +382,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             History.Clear();
             _lastLoggedTime = DateTimeOffset.MinValue;
             _unsavedHistory = null;
+            UpdateTimeRemaining();
+        }
+        catch
+        {
+            // The file may be empty already, and then the readings that stay visible have to go back into it.
+            _unsavedHistory = [.. History];
+            _ = SaveHistoryAsync();
+            throw;
         }
         finally
         {
