@@ -7,12 +7,15 @@ public sealed class PulsarBatteryReaderTests : IDisposable
 {
     private readonly string _backupDirectory = Path.Combine(Path.GetTempPath(), "PulsarBattery.Tests", Guid.NewGuid().ToString("N"));
 
+    // xUnit creates the class anew for every test, so readers only share a mouse within one.
+    private readonly PulsarBatteryReader.MouseChoice _choice = new();
+
     [Fact]
     public void TheMouseThatAnsweredLastIsAskedFirst()
     {
         var silent = new FakeBackend("silent");
         var used = new FakeBackend("used") { Status = Level(60) };
-        var reader = new PulsarBatteryReader([silent, used]);
+        var reader = new PulsarBatteryReader([silent, used], _choice);
         Assert.Equal(60, reader.ReadBatteryStatus()?.Percentage);
         var asked = silent.StatusReads;
 
@@ -31,7 +34,7 @@ public sealed class PulsarBatteryReaderTests : IDisposable
     {
         var used = new FakeBackend("used") { Status = Level(9) };
         var cabled = new FakeBackend("cabled") { Status = Level(60) with { Connection = ConnectionKind.Wired } };
-        var reader = new PulsarBatteryReader(cabledFirst ? [cabled, used] : [used, cabled]);
+        var reader = new PulsarBatteryReader(cabledFirst ? [cabled, used] : [used, cabled], _choice);
         Assert.Equal(9, reader.ReadBatteryStatus()?.Percentage);
 
         used.Status = null;
@@ -50,8 +53,8 @@ public sealed class PulsarBatteryReaderTests : IDisposable
     {
         FakeBackend[] forWindow = [new("first") { Status = Level(90) }, new("second") { Status = Level(5) }];
         FakeBackend[] forMonitor = [new("first") { Status = Level(90) }, new("second") { Status = null }];
-        var window = new PulsarBatteryReader(forWindow);
-        var monitor = new PulsarBatteryReader(forMonitor);
+        var window = new PulsarBatteryReader(forWindow, _choice);
+        var monitor = new PulsarBatteryReader(forMonitor, _choice);
         Assert.Equal(90, monitor.ReadBatteryStatus()?.Percentage);
         Assert.Equal(90, window.ReadBatteryStatus()?.Percentage);
 
@@ -68,7 +71,7 @@ public sealed class PulsarBatteryReaderTests : IDisposable
     {
         var idle = new FakeBackend("idle") { Status = Level(4) with { IsMouseOnline = false } };
         var used = new FakeBackend("used") { Status = Level(90) };
-        var reader = new PulsarBatteryReader([idle, used]);
+        var reader = new PulsarBatteryReader([idle, used], _choice);
 
         Assert.Equal(90, reader.ReadBatteryStatus()?.Percentage);
 
@@ -83,14 +86,14 @@ public sealed class PulsarBatteryReaderTests : IDisposable
         var broken = new FakeBackend("broken") { Failure = new IOException("unplugged") };
         var used = new FakeBackend("used") { Status = Level(60) };
 
-        Assert.Equal(60, new PulsarBatteryReader([broken, used]).ReadBatteryStatus()?.Percentage);
+        Assert.Equal(60, new PulsarBatteryReader([broken, used], _choice).ReadBatteryStatus()?.Percentage);
     }
 
     [Fact]
     public void SettingsAreOnlyReadFromTheMouseThatWasFound()
     {
         var backend = new FakeBackend("mouse") { Status = Level(60) };
-        var reader = new PulsarBatteryReader([backend]);
+        var reader = new PulsarBatteryReader([backend], _choice);
 
         Assert.Null(reader.ReadDeviceSettingsSnapshot());
         reader.ReadBatteryStatus();
@@ -105,16 +108,16 @@ public sealed class PulsarBatteryReaderTests : IDisposable
     public void AWriteAfterOneMissedReadLooksForTheMouseAgain()
     {
         var backend = new FakeBackend("mouse") { Status = Level(60) };
-        var reader = new PulsarBatteryReader([backend]);
+        var reader = new PulsarBatteryReader([backend], _choice);
         reader.ReadBatteryStatus();
         reader.ReadDeviceSettingsSnapshot();
         backend.Status = null;
         Assert.Null(reader.ReadBatteryStatus());
-        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true)));
+        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), backend.Target));
 
         backend.Status = Level(59);
 
-        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true)));
+        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), backend.Target));
         Assert.Equal(1, backend.Writes);
     }
 
@@ -122,16 +125,16 @@ public sealed class PulsarBatteryReaderTests : IDisposable
     public void AMouseFoundByAWriteIsNotUsedBeforeAStatusReadReportedIt()
     {
         var backend = new FakeBackend("receiver") { Status = Level(60) };
-        var reader = new PulsarBatteryReader([backend]);
+        var reader = new PulsarBatteryReader([backend], _choice);
         reader.ReadBatteryStatus();
         reader.ReadDeviceSettingsSnapshot();
         backend.Status = null;
         reader.ReadBatteryStatus();
-        backend.Status = Level(80) with { Model = "Other mouse" };
+        backend.Status = Level(80) with { Target = new DeviceTarget("fake", "other", "other") };
 
-        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true)));
+        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), backend.Target));
         Assert.Null(reader.ReadDeviceSettingsSnapshot());
-        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true)));
+        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), backend.Target));
         Assert.Equal(0, backend.Writes);
     }
 
@@ -140,7 +143,7 @@ public sealed class PulsarBatteryReaderTests : IDisposable
     {
         var other = new FakeBackend("other") { Status = Level(80) };
         var shown = new FakeBackend("shown");
-        var reader = new PulsarBatteryReader([other, shown]);
+        var reader = new PulsarBatteryReader([other, shown], _choice);
         reader.ReadBatteryStatus();
         reader.ReadDeviceSettingsSnapshot();
         other.Status = null;
@@ -151,9 +154,26 @@ public sealed class PulsarBatteryReaderTests : IDisposable
         reader.ReadBatteryStatus();
         other.Status = Level(80);
 
-        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true)));
+        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), other.Target));
 
         Assert.Equal(0, other.Writes + shown.Writes);
+    }
+
+    [Fact]
+    public void AWriteLooksForItsOwnMouseEvenWhenTheMonitorMovedOnToAnother()
+    {
+        FakeBackend[] forWindow = [new("first") { Status = Level(60) }, new("second")];
+        var window = new PulsarBatteryReader(forWindow, _choice);
+        window.ReadBatteryStatus();
+        window.ReadDeviceSettingsSnapshot();
+        forWindow[0].Status = null;
+        window.ReadBatteryStatus();
+        new PulsarBatteryReader([new FakeBackend("first"), new FakeBackend("second") { Status = Level(80) }], _choice).ReadBatteryStatus();
+        (forWindow[0].Status, forWindow[1].Status) = (Level(60), Level(80));
+
+        Assert.True(window.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), forWindow[0].Target));
+
+        Assert.Equal((1, 0), (forWindow[0].Writes, forWindow[1].Writes));
     }
 
     [Theory]
@@ -165,14 +185,15 @@ public sealed class PulsarBatteryReaderTests : IDisposable
         var mouse = new FakeLegacyMouse();
         var reader = CreateReader(protocol, mouse);
         reader.ReadBatteryStatus();
-        Assert.False(reader.ReadDeviceSettingsSnapshot()?.Values.MotionSync);
+        var shown = reader.ReadDeviceSettingsSnapshot();
+        Assert.False(shown?.Values.MotionSync);
 
         (mouse.Online, mouse.Battery) = (false, levelWhileAsleep);
         reader.ReadBatteryStatus();
         Assert.Null(reader.ReadDeviceSettingsSnapshot());
         (mouse.Online, mouse.Battery) = (true, 50);
 
-        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true)));
+        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), shown!.Target));
         Assert.True(reader.ReadDeviceSettingsSnapshot()?.Values.MotionSync);
     }
 
@@ -185,24 +206,95 @@ public sealed class PulsarBatteryReaderTests : IDisposable
         var other = new FakeLegacyMouse();
         var reader = CreateReader(protocol, shown, other);
         reader.ReadBatteryStatus();
-        Assert.NotNull(reader.ReadDeviceSettingsSnapshot());
+        var target = reader.ReadDeviceSettingsSnapshot()!.Target;
 
         shown.Online = false;
         reader.ReadBatteryStatus();
         var requests = other.Requests;
 
-        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true)));
+        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), target));
         Assert.Equal(requests, other.Requests);
     }
 
-    private PulsarBatteryReader CreateReader(string protocol, params FakeLegacyMouse[] mice)
+    [Theory]
+    [InlineData("cmouse")]
+    [InlineData("x2")]
+    public void AWaitingEditStaysWithItsMouseAfterTheSettingsOfAnotherOneOfTheSameModelWereRead(string protocol)
     {
-        var devices = mice.Select((mouse, index) => mouse.Reader = protocol == "x2"
-            ? new FakeHidDevice(0x25A7, 0xFA7C, $"receiver{index}", mouse, input: 17, feature: 17)
-            : new FakeHidDevice(0x3710, 0x5406, $"receiver{index}", mouse, input: 17, output: 17)).ToArray();
-        return new PulsarBatteryReader([protocol == "x2"
-            ? new X2V1Backend(_ => devices)
-            : new CmouseLegacyBackend(new CmouseSettingsBackupStore(_backupDirectory), _ => devices)]);
+        var shown = new FakeLegacyMouse();
+        var other = new FakeLegacyMouse();
+        var reader = CreateReader(protocol, shown, other);
+        var before = reader.ReadBatteryStatus()!;
+        var snapshot = reader.ReadDeviceSettingsSnapshot()!;
+        var edit = new DeviceSettings(Dpi: 850, DpiStage: snapshot.Values.DpiStage);
+
+        shown.Online = false;
+        var after = reader.ReadBatteryStatus()!;
+        var current = reader.ReadDeviceSettingsSnapshot()!;
+        Assert.Equal((before.Model, before.ProtocolModelId), (after.Model, after.ProtocolModelId));
+        Assert.Equal((snapshot.Target, current.Target), (before.Target, after.Target));
+        var (requests, memory) = (other.Requests, other.CopyEeprom());
+
+        Assert.Null(reader.ApplyDeviceSettings(edit, snapshot.Target));
+
+        Assert.Equal(requests, other.Requests);
+        Assert.Equal(memory, other.CopyEeprom());
+        Assert.True(reader.ApplyDeviceSettings(edit, current.Target));
+        Assert.NotEqual(memory, other.CopyEeprom());
+    }
+
+    [Theory]
+    [InlineData("cmouse")]
+    [InlineData("x2")]
+    public void ReadersAgreeAfterOnlyOneOfThemFoundAMouseAsleep(string protocol)
+    {
+        var first = new FakeLegacyMouse { Battery = 4 };
+        var second = new FakeLegacyMouse { Battery = 91, ModelId = 7 };
+        var window = CreateReader(protocol, first, second);
+        var monitor = CreateReader(protocol, first, second);
+        Assert.Equal((4, 4), (window.ReadBatteryStatus()?.Percentage, monitor.ReadBatteryStatus()?.Percentage));
+
+        first.Online = false;
+        Assert.Equal(91, monitor.ReadBatteryStatus()?.Percentage);
+        first.Online = true;
+
+        Assert.Equal((91, 91), (window.ReadBatteryStatus()?.Percentage, monitor.ReadBatteryStatus()?.Percentage));
+    }
+
+    [Theory]
+    [InlineData("cmouse")]
+    [InlineData("x2")]
+    public void ReadersAgreeAgainOnceTheirMouseIsUnplugged(string protocol)
+    {
+        var mice = new List<FakeLegacyMouse> { new() { Battery = 20 }, new() { Battery = 40 }, new() { Battery = 60 } };
+        var window = CreateReader(protocol, mice);
+        var monitor = CreateReader(protocol, mice);
+        (mice[0].Online, mice[1].Online) = (false, false);
+        Assert.Equal(60, window.ReadBatteryStatus()?.Percentage);
+        (mice[1].Online, mice[2].Online) = (true, false);
+        Assert.Equal(40, monitor.ReadBatteryStatus()?.Percentage);
+        (mice[0].Online, mice[2].Online) = (true, true);
+        mice.RemoveAt(1);
+
+        var level = window.ReadBatteryStatus()?.Percentage;
+
+        Assert.NotNull(level);
+        Assert.Equal((level, level), (monitor.ReadBatteryStatus()?.Percentage, window.ReadBatteryStatus()?.Percentage));
+    }
+
+    private PulsarBatteryReader CreateReader(string protocol, params IReadOnlyList<FakeLegacyMouse> mice)
+    {
+        for (var index = 0; index < mice.Count; index++)
+        {
+            mice[index].Reader ??= protocol == "x2"
+                ? new FakeHidDevice(0x25A7, 0xFA7C, $"receiver{index}", mice[index], input: 17, feature: 17)
+                : new FakeHidDevice(0x3710, 0x5406, $"receiver{index}", mice[index], input: 17, output: 17);
+        }
+
+        IEnumerable<FakeHidDevice> Enumerate(int vendorId) => mice.Select(mouse => mouse.Reader!);
+        return new PulsarBatteryReader(
+            [protocol == "x2" ? new X2V1Backend(Enumerate) : new CmouseLegacyBackend(new CmouseSettingsBackupStore(_backupDirectory), Enumerate)],
+            _choice);
     }
 
     public void Dispose()
@@ -223,9 +315,12 @@ public sealed class PulsarBatteryReaderTests : IDisposable
 
         public Exception? Failure { get; init; }
 
-        public DeviceSettingsSnapshot Snapshot { get; } = new(
+        public DeviceTarget Target { get; } = new("fake", name, name);
+
+        public DeviceSettingsSnapshot Snapshot => field ??= new(
             new DeviceSettings(MotionSync: false),
-            new DeviceSettingsCapabilities(DeviceSettingField.MotionSync, DeviceSettingField.MotionSync, [], [], [], 0, 0, 0, []));
+            new DeviceSettingsCapabilities(DeviceSettingField.MotionSync, DeviceSettingField.MotionSync, [], [], [], 0, 0, 0, []),
+            Target);
 
         public int StatusReads { get; private set; }
 
@@ -235,10 +330,10 @@ public sealed class PulsarBatteryReaderTests : IDisposable
 
         public bool SupportsSettingsWrite => true;
 
-        public DeviceStatus? ReadBatteryStatus(bool debug)
+        public DeviceStatus? ReadBatteryStatus(bool debug, DeviceTarget? preferred)
         {
             StatusReads++;
-            return Failure is null ? Status : throw Failure;
+            return Failure is null ? Status is null ? null : Status with { Target = Status.Target ?? Target } : throw Failure;
         }
 
         public DeviceSettingsSnapshot? ReadSettingsSnapshot(bool debug)

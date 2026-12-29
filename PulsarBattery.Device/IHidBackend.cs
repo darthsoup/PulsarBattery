@@ -4,7 +4,8 @@ public interface IHidBackend
 {
     string Name { get; }
 
-    DeviceStatus? ReadBatteryStatus(bool debug);
+    /// <param name="preferred">Asked first; null for the mouse this backend found last. Any other one still counts.</param>
+    DeviceStatus? ReadBatteryStatus(bool debug, DeviceTarget? preferred = null);
 
     /// <summary>
     /// Reads settings plus the ranges and capabilities needed for a safe editor. Null when the mouse does

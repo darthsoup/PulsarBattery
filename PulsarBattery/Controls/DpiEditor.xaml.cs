@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using PulsarBattery.Device;
 using PulsarBattery.Insights;
@@ -11,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Windows.System;
 
 namespace PulsarBattery.Controls;
 
@@ -20,6 +22,8 @@ public sealed partial class DpiEditor : UserControl
     private readonly Tween _number;
     private DpiScale? _scale;
     private int? _dpi;
+    private int? _stage;
+    private bool _isTextOutdated;
     private bool _isUpdating;
 
     public DpiEditor()
@@ -33,10 +37,12 @@ public sealed partial class DpiEditor : UserControl
         AutomationProperties.SetName(CommonPicker, Loc.T("Common values"));
         AutomationProperties.SetName(StagePicker, StageTitle.Text);
         AutomationProperties.SetHelpText(StagePicker, Loc.T("Each stage keeps its own DPI value."));
+        ExactBox.AddHandler(KeyUpEvent, new KeyEventHandler(ExactBox_KeyUp), handledEventsToo: true);
         Unloaded += (_, _) => _number.JumpTo(_number.Target);
     }
 
-    public event EventHandler<int>? DpiRequested;
+    /// <summary>Raised with the value and the stage that was on screen when the user began to choose it.</summary>
+    public event EventHandler<DeviceSettings>? DpiRequested;
 
     public event EventHandler<int>? StageRequested;
 
@@ -46,6 +52,12 @@ public sealed partial class DpiEditor : UserControl
         _isUpdating = true;
         try
         {
+            if (settings.DpiStage != _stage)
+            {
+                DiscardDpiInput();
+                _stage = settings.DpiStage;
+            }
+
             if (_scale?.Ranges.SequenceEqual(capabilities.DpiRanges) != true)
             {
                 SetUpScale(capabilities.DpiRanges);
@@ -77,6 +89,21 @@ public sealed partial class DpiEditor : UserControl
         {
             _isUpdating = false;
         }
+    }
+
+    /// <summary>To call when another mouse is about to be shown: what is half chosen was not meant for that one.</summary>
+    public void DiscardInput()
+    {
+        StagePicker.CancelChoice();
+        DiscardDpiInput();
+    }
+
+    // Typed text stays until it is committed, or the digits still to come would end up in the value of the new stage.
+    private void DiscardDpiInput()
+    {
+        ScaleSlider.DiscardDrag();
+        CommonPicker.CancelChoice();
+        _isTextOutdated |= IsTyping;
     }
 
     public void ShowWrite(SettingWrite write) =>
@@ -154,6 +181,11 @@ public sealed partial class DpiEditor : UserControl
         _isUpdating = true;
         ExactBox.Value = dpi > 0 ? dpi : double.NaN;
         _isUpdating = wasUpdating;
+        if (_isTextOutdated)
+        {
+            // A spin button commits the text and steps on from it in one call, and that step must not count either.
+            DispatcherQueue.TryEnqueue(() => _isTextOutdated = false);
+        }
     }
 
     private bool IsTyping =>
@@ -177,7 +209,7 @@ public sealed partial class DpiEditor : UserControl
     {
         if (dpi != _dpi)
         {
-            DpiRequested?.Invoke(this, dpi);
+            DpiRequested?.Invoke(this, new DeviceSettings(Dpi: dpi, DpiStage: _stage));
         }
     }
 
@@ -203,6 +235,8 @@ public sealed partial class DpiEditor : UserControl
         }
     }
 
+    private void ScaleSlider_DragEnded(object? sender, EventArgs e) => ShowDpi(_dpi);
+
     private void ExactBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_isUpdating || _scale is null)
@@ -210,17 +244,26 @@ public sealed partial class DpiEditor : UserControl
             return;
         }
 
-        if (double.IsFinite(args.NewValue))
+        if (double.IsFinite(args.NewValue) && !_isTextOutdated)
         {
             var entered = (int)Math.Round(args.NewValue);
             Request(_scale.Round(entered, _dpi ?? entered));
         }
 
-        // An empty box, or a value between two valid ones, must not stay on screen.
+        // An empty box, a value between two valid ones or one for another stage must not stay on screen.
         SetBox(_number.Target);
     }
 
     private void ExactBox_LostFocus(object sender, RoutedEventArgs e) => ShowInBox(_number.Target);
+
+    // Escape brings back the last value of the box, which got no updates while the user was typing.
+    private void ExactBox_KeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is VirtualKey.Escape or VirtualKey.Enter)
+        {
+            ShowInBox(_number.Target);
+        }
+    }
 
     private void StagePicker_SelectionRequested(object? sender, int stage) => StageRequested?.Invoke(this, stage);
 

@@ -130,6 +130,7 @@
   "The mouse is asleep or out of range. Move it, then try again.": "The mouse is asleep or out of range. Move it, then try again.",
   "The mouse still reports the old value. Reconnect it, then try again.": "The mouse still reports the old value. Reconnect it, then try again.",
   "The mouse did not accept the new value. Move it to wake it up, close other mouse software, then try again.": "The mouse did not accept the new value. Move it to wake it up, close other mouse software, then try again.",
+  "Another mouse, or the same one on another connection, answered before the change was made. Set the value again if you still want it.": "Another mouse, or the same one on another connection, answered before the change was made. Set the value again if you still want it.",
   "The higher the value, the faster the pointer moves.": "The higher the value, the faster the pointer moves.",
   "Exact value": "Exact value",
   "Common values": "Common values",

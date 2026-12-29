@@ -130,6 +130,7 @@
   "The mouse is asleep or out of range. Move it, then try again.": "Die Maus ist im Standby oder außer Reichweite. Bewege sie und versuche es dann erneut.",
   "The mouse still reports the old value. Reconnect it, then try again.": "Die Maus meldet weiterhin den alten Wert. Verbinde sie neu und versuche es dann erneut.",
   "The mouse did not accept the new value. Move it to wake it up, close other mouse software, then try again.": "Die Maus hat den neuen Wert nicht angenommen. Bewege sie, schließe andere Maus-Software und versuche es dann erneut.",
+  "Another mouse, or the same one on another connection, answered before the change was made. Set the value again if you still want it.": "Bevor die Änderung übertragen war, hat eine andere Maus geantwortet, oder dieselbe über eine andere Verbindung. Stelle den Wert neu ein, falls du ihn noch möchtest.",
   "The higher the value, the faster the pointer moves.": "Je höher der Wert, desto schneller bewegt sich der Mauszeiger.",
   "Exact value": "Genauer Wert",
   "Common values": "Häufige Werte",

@@ -4,7 +4,6 @@ using PulsarBattery.Insights;
 using PulsarBattery.Services;
 using PulsarBattery.Tools;
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
@@ -29,12 +28,15 @@ public enum SettingWriteStep
     Started,
     Saved,
     Failed,
+    /// <summary>Not written either, but a newer choice for the same setting is already on its way.</summary>
+    Superseded,
 }
 
 public sealed record SettingWrite(DeviceSettingField Field, SettingWriteStep Step);
 
-/// <param name="Edits">The changes that did not reach the mouse, latest last, so they can be tried again.</param>
-public sealed record MouseSettingsError(string Title, string Message, IReadOnlyList<DeviceSettings> Edits);
+/// <param name="Field">The setting that failed last.</param>
+/// <param name="CanRetry">False when every failed change was made for another mouse than the one shown now.</param>
+public sealed record MouseSettingsError(string Title, string Message, DeviceSettingField Field, bool CanRetry);
 
 /// <summary>On-device settings: what the mouse reports, what it can change, and writing the changes one by one.</summary>
 public sealed partial class MainViewModel
@@ -50,8 +52,8 @@ public sealed partial class MainViewModel
     private Task _editWrites = Task.CompletedTask;
     private DeviceSettings? _deviceSettings;
     private DeviceSettingsCapabilities? _deviceSettingsCapabilities;
-    private string? _deviceSettingsModel;
-    private int? _deviceSettingsProtocolModelId;
+    private DeviceTarget? _deviceSettingsTarget;
+    private DeviceTarget? _reportedTarget;
     private bool _settingsReadPending = true;
     private bool _settingsReadFailed;
     private int _automaticSettingsReads;
@@ -84,6 +86,9 @@ public sealed partial class MainViewModel
 
     public DeviceSettingsCapabilities? SettingsCapabilities => _deviceSettingsCapabilities;
 
+    /// <summary>The mouse these settings belong to. Another one of the same model, or another connection, is not equal.</summary>
+    public DeviceTarget? MouseSettingsTarget => _deviceSettingsTarget;
+
     public MouseSettingsError? MouseSettingsError
     {
         get => _mouseSettingsError;
@@ -114,22 +119,19 @@ public sealed partial class MainViewModel
         _isRunning && IsDeviceConnected && _deviceSettingsCapabilities?.CanWrite(field) == true;
 
     /// <summary>Shows the change at once and writes it as soon as the user pauses and the mouse is free.</summary>
-    /// <param name="edit">Holds the one setting to change.</param>
-    public void ChangeMouseSetting(DeviceSettings edit)
+    /// <param name="change">Holds the one setting to change. A DPI value names the stage it was chosen for.</param>
+    public void ChangeMouseSetting(DeviceSettings change)
     {
-        // Name the stage on screen: the button on the mouse may have switched to another one since the last read.
-        if (edit.Dpi is not null && edit.DpiStage is null && CanWrite(DeviceSettingField.DpiStage))
-        {
-            edit = edit with { DpiStage = MouseSettings?.DpiStage };
-        }
-
-        if (MouseSettings is not { } shown || !CanWrite(SettingEdits.Field(edit)) || SettingEdits.IsAlreadyIn(shown, edit))
+        if (MouseSettings is not { } shown
+            || _deviceSettingsTarget is not { } target
+            || !CanWrite(SettingEdits.Field(change))
+            || SettingEdits.IsAlreadyIn(shown, change))
         {
             return;
         }
 
-        _settingEdits.Add(edit);
-        ShowFailedEdits(FailedEditsExcept(SettingEdits.Field(edit)), _mouseSettingsError?.Message);
+        _settingEdits.Add(new SettingEdit(change, target));
+        ShowFailedEdits();
         OnPropertyChanged(nameof(MouseSettings));
 
         if (_editTimer is null)
@@ -144,29 +146,32 @@ public sealed partial class MainViewModel
 
     public async Task RetryMouseSettingAsync()
     {
-        var error = _mouseSettingsError;
-        if (!IsDeviceConnected)
+        var clickedFor = _deviceSettingsTarget;
+
+        // Out of reach nothing can be written, and the last read can have missed a single setting or the whole mouse.
+        if (_settingsReadPending || _settingEdits.Failed.Any(edit => !CanWrite(edit.Field)))
         {
             await RefreshDeviceSettingsAsync();
         }
 
-        if (error is not null && IsDeviceConnected && ReferenceEquals(error, _mouseSettingsError))
+        // Another mouse that answers instead can have failed edits of its own, which nobody asked to repeat now.
+        // Without a fresh read, a change back to the last known value would be dropped as already made.
+        if (_deviceSettingsTarget is { } target && target == clickedFor && !_settingsReadPending)
         {
-            ClearMouseSettingsError();
-            // The mouse only takes a DPI value for its active stage, so a switch to another stage goes last.
-            foreach (var edit in error.Edits.OrderBy(edit => SettingEdits.Field(edit) == DeviceSettingField.DpiStage))
+            var changes = _settingEdits.TakeFailed(target, CanWrite, MouseSettings?.DpiStage);
+            ShowFailedEdits();
+            foreach (var change in changes)
             {
-                if (edit is { Dpi: not null, DpiStage: int stage })
-                {
-                    ChangeMouseSetting(new DeviceSettings(DpiStage: stage));
-                }
-
-                ChangeMouseSetting(edit);
+                ChangeMouseSetting(change);
             }
         }
     }
 
-    public void ClearMouseSettingsError() => MouseSettingsError = null;
+    public void ClearMouseSettingsError()
+    {
+        _settingEdits.ForgetFailed();
+        MouseSettingsError = null;
+    }
 
     public void DismissMouseSettingsNotice()
     {
@@ -265,9 +270,8 @@ public sealed partial class MainViewModel
 
     private void TrackSettingsIdentity(PulsarBatteryReader.BatteryStatus status, bool isReconnect)
     {
-        var sameDevice = string.Equals(_deviceSettingsModel, status.Model, StringComparison.Ordinal)
-            && _deviceSettingsProtocolModelId == status.ProtocolModelId;
-        if (sameDevice && !isReconnect)
+        var isSameMouse = _reportedTarget == status.Target;
+        if (isSameMouse && !isReconnect)
         {
             return;
         }
@@ -276,13 +280,11 @@ public sealed partial class MainViewModel
         _settingsReadFailed = false;
         _automaticSettingsReads = 0;
         HasUnansweredSettingsRead = false;
-        if (!sameDevice)
+        if (!isSameMouse)
         {
-            _deviceSettingsModel = status.Model;
-            _deviceSettingsProtocolModelId = status.ProtocolModelId;
-            _settingEdits.Clear();
+            // Another connection may be another mouse of the same model, and nobody knows yet whether it can be read.
+            _reportedTarget = status.Target;
             UpdateDeviceSettings(null);
-            ClearMouseSettingsError();
         }
 
         OnPropertyChanged(nameof(MouseSettingsState));
@@ -295,13 +297,17 @@ public sealed partial class MainViewModel
     {
         var settings = snapshot?.Values;
         var capabilities = snapshot?.Capabilities;
-        if (Equals(_deviceSettings, settings) && Equals(_deviceSettingsCapabilities, capabilities))
+        var target = snapshot?.Target;
+        if (Equals(_deviceSettings, settings) && Equals(_deviceSettingsCapabilities, capabilities) && _deviceSettingsTarget == target)
         {
             return;
         }
 
         _deviceSettings = settings;
         _deviceSettingsCapabilities = capabilities;
+        _deviceSettingsTarget = target;
+        _settingEdits.GiveUpOthers(target);
+        ShowFailedEdits();
         OnPropertyChanged(nameof(MouseSettingsState));
         OnPropertyChanged(nameof(SettingsCapabilities));
         OnPropertyChanged(nameof(MouseSettings));
@@ -349,10 +355,9 @@ public sealed partial class MainViewModel
         }
     }
 
-    private async Task WriteEditAsync(DeviceSettings edit, int lifecycleVersion)
+    private async Task WriteEditAsync(SettingEdit edit, int lifecycleVersion)
     {
-        var field = SettingEdits.Field(edit);
-        SettingWriteChanged?.Invoke(this, new SettingWrite(field, SettingWriteStep.Started));
+        SettingWriteChanged?.Invoke(this, new SettingWrite(edit.Field, SettingWriteStep.Started));
 
         // Edits only go to a mouse that has answered a settings read since it connected or last missed one, so ask first.
         if (_settingsReadPending && IsDeviceConnected)
@@ -366,11 +371,13 @@ public sealed partial class MainViewModel
             AcceptSettingsSnapshot(current);
         }
 
-        var saved = _deviceSettings is { } known && SettingEdits.IsAlreadyIn(known, edit);
+        // Values of another mouse, or from before a write without an answer, say nothing about this edit.
+        var isCurrent = edit.Target == _deviceSettingsTarget && !_settingsReadPending;
+        var saved = isCurrent && _deviceSettings is { } known && SettingEdits.IsAlreadyIn(known, edit.Change);
         var confirmed = false;
-        if (!saved && IsDeviceConnected && !_settingsReadPending)
+        if (isCurrent && !saved && IsDeviceConnected)
         {
-            confirmed = await Task.Run(() => _batteryReader.ApplyDeviceSettings(edit)) == true;
+            confirmed = await Task.Run(() => _batteryReader.ApplyDeviceSettings(edit.Change, edit.Target)) == true;
             var snapshot = IsCurrentLifecycle(lifecycleVersion) ? await ReadDeviceSettingsAsync() : null;
             if (!IsCurrentLifecycle(lifecycleVersion))
             {
@@ -382,40 +389,47 @@ public sealed partial class MainViewModel
             {
                 // The write itself was verified; the mouse only fell asleep before the second read.
                 UpdateDeviceSettings(new DeviceSettingsSnapshot(
-                    SettingEdits.Merge(_deviceSettings, edit),
-                    _deviceSettingsCapabilities!));
+                    SettingEdits.Merge(_deviceSettings, edit.Change),
+                    _deviceSettingsCapabilities!,
+                    edit.Target));
             }
 
-            saved = confirmed && _deviceSettings is { } reported && SettingEdits.IsAlreadyIn(reported, edit);
+            saved = confirmed && _deviceSettings is { } reported && !SettingEdits.IsContradictedBy(reported, edit.Change);
         }
 
-        _settingEdits.Finish();
-        OnPropertyChanged(nameof(MouseSettings));
-        if (!saved)
+        var step = SettingWriteStep.Superseded;
+        if (saved)
         {
-            ShowFailedEdits(
-                [.. FailedEditsExcept(field), edit],
-                Loc.T(!IsDeviceConnected ? "The mouse is asleep or out of range. Move it, then try again."
-                    : confirmed ? "The mouse still reports the old value. Reconnect it, then try again."
-                    : "The mouse did not accept the new value. Move it to wake it up, close other mouse software, then try again."));
+            step = SettingWriteStep.Saved;
+            _settingEdits.Finish();
+        }
+        else if (_settingEdits.Fail())
+        {
+            step = SettingWriteStep.Failed;
+            ShowFailedEdits(Loc.T(!IsDeviceConnected ? "The mouse is asleep or out of range. Move it, then try again."
+                : confirmed ? "The mouse still reports the old value. Reconnect it, then try again."
+                : "The mouse did not accept the new value. Move it to wake it up, close other mouse software, then try again."));
         }
 
-        SettingWriteChanged?.Invoke(this, new SettingWrite(field, saved ? SettingWriteStep.Saved : SettingWriteStep.Failed));
+        OnPropertyChanged(nameof(MouseSettings));
+        SettingWriteChanged?.Invoke(this, new SettingWrite(edit.Field, step));
     }
 
-    private IEnumerable<DeviceSettings> FailedEditsExcept(DeviceSettingField field) =>
-        _mouseSettingsError?.Edits.Where(edit => SettingEdits.Field(edit) != field) ?? [];
-
-    private void ShowFailedEdits(IEnumerable<DeviceSettings> failed, string? message)
+    /// <param name="reason">Why the last edit failed; null keeps the text of the notice that is already there.</param>
+    private void ShowFailedEdits(string? reason = null)
     {
-        DeviceSettings[] edits = [.. failed];
-        MouseSettingsError = edits.Length == 0 ? null : new MouseSettingsError(
+        var failed = _settingEdits.Failed;
+        var canRetry = failed.Any(edit => edit.Target == _deviceSettingsTarget);
+        MouseSettingsError = failed.Count == 0 ? null : new MouseSettingsError(
             string.Format(
                 CultureInfo.CurrentCulture,
                 Loc.T("Not changed: {0}"),
-                string.Join(", ", edits.Select(edit => SettingText.Name(SettingEdits.Field(edit))))),
-            message!,
-            edits);
+                string.Join(", ", failed.Select(edit => SettingText.Name(edit.Change)))),
+            canRetry
+                ? reason ?? _mouseSettingsError!.Message
+                : Loc.T("Another mouse, or the same one on another connection, answered before the change was made. Set the value again if you still want it."),
+            failed[^1].Field,
+            canRetry);
     }
 
     private void SetApplyingDeviceSetting(bool value)

@@ -19,59 +19,77 @@ public sealed class PulsarBatteryReader
         int? VoltageMv = null,
         int? SignalStrength = null,
         string? DongleFirmwareVersion = null,
-        int? ProtocolModelId = null);
+        int? ProtocolModelId = null,
+        DeviceTarget? Target = null);
+
+    /// <summary>The mouse that answered last. Readers that share it settle on one mouse, wherever each of them looked before.</summary>
+    internal sealed class MouseChoice
+    {
+        public int Backend { get; set; }
+
+        public DeviceTarget? Target { get; set; }
+    }
 
     private static readonly object GlobalReadLock = new();
 
-    // One for all readers, so the monitor warns about the same mouse the window shows.
-    private static int _lastAnsweringBackend;
+    // One for all readers of the app, so the monitor warns about the same mouse the window shows.
+    private static readonly MouseChoice AppChoice = new();
 
     private readonly IReadOnlyList<IHidBackend> _backends;
+    private readonly MouseChoice _choice;
     private IHidBackend? _activeBackend;
-    private IHidBackend? _settingsBackend;
-    private (string Model, int? ProtocolModelId)? _reportedMouse;
+    private (IHidBackend Backend, DeviceTarget Target)? _settingsMouse;
+    private DeviceTarget? _reportedMouse;
 
     public PulsarBatteryReader()
-        : this(DeviceRegistry.CreateBackends())
+        : this(DeviceRegistry.CreateBackends(), AppChoice)
     {
     }
 
-    internal PulsarBatteryReader(IReadOnlyList<IHidBackend> backends)
+    internal PulsarBatteryReader(IReadOnlyList<IHidBackend> backends, MouseChoice choice)
     {
         _backends = backends;
+        _choice = choice;
     }
 
     public BatteryStatus? ReadBatteryStatus(bool debug = false)
     {
         lock (GlobalReadLock)
         {
-            if (FindMouse(debug) is not { } status)
+            if (FindMouse(_backends[_choice.Backend], _choice.Target, debug) is not { } status)
             {
                 return null;
             }
 
-            _reportedMouse = (status.Model, status.ProtocolModelId);
-            return new BatteryStatus(status.Percentage, status.IsCharging, status.Model, status.Connection, status.ConnectionName, status.FirmwareVersion, status.LinkRateHz, status.VoltageMv, status.SignalStrength, status.DongleFirmwareVersion, status.ProtocolModelId);
+            _reportedMouse = status.Target;
+            return new BatteryStatus(status.Percentage, status.IsCharging, status.Model, status.Connection, status.ConnectionName, status.FirmwareVersion, status.LinkRateHz, status.VoltageMv, status.SignalStrength, status.DongleFirmwareVersion, status.ProtocolModelId, status.Target);
         }
     }
 
     /// <summary>
-    /// Applies non-null fields to the mouse whose settings were read last. Null when it is gone or read-only,
-    /// else whether every change was applied and confirmed.
+    /// Applies non-null fields and returns whether every change was confirmed. Null when nothing was sent: the mouse is
+    /// gone or read-only, or the settings read last came from another one.
     /// </summary>
-    public bool? ApplyDeviceSettings(DeviceSettings changes, bool debug = false)
+    /// <param name="target">The mouse the change was made for, from the snapshot that was shown then.</param>
+    public bool? ApplyDeviceSettings(DeviceSettings changes, DeviceTarget target, bool debug = false)
     {
         lock (GlobalReadLock)
         {
+            // A change can wait while another mouse of the same model takes over; only the connection tells them apart.
+            if (_settingsMouse is not var (backend, settingsTarget) || settingsTarget != target)
+            {
+                return null;
+            }
+
             // One missed read clears the active backend while the page still accepts edits.
-            if (_activeBackend is null && FindMouse(debug) is { } found && (found.Model, found.ProtocolModelId) != _reportedMouse)
+            if (_activeBackend is null && FindMouse(backend, target, debug) is { } found && found.Target != _reportedMouse)
             {
                 // Only a status read may introduce another mouse: the page still shows the old one, and its next edit would follow.
                 _activeBackend = null;
                 return null;
             }
 
-            if (_settingsBackend is not { } backend || backend != _activeBackend)
+            if (backend != _activeBackend)
             {
                 return null;
             }
@@ -107,7 +125,7 @@ public sealed class PulsarBatteryReader
                 // While the mouse sleeps the page keeps its last values editable, and an edit must still reach it.
                 if (snapshot is not null)
                 {
-                    _settingsBackend = backend;
+                    _settingsMouse = (backend, snapshot.Target);
                 }
 
                 return snapshot;
@@ -121,20 +139,19 @@ public sealed class PulsarBatteryReader
     }
 
     /// <summary>
-    /// Asks the backend that answered last first, so a dead receiver of another protocol cannot cost its timeouts
-    /// on every read. Only a mouse in use ends the search: one on the cable always answers and would hide it for good.
+    /// Asks the given mouse first, so a dead receiver of another protocol cannot cost its timeouts on every read.
+    /// Only a mouse in use ends the search: one on the cable always answers and would hide it for good.
     /// </summary>
-    private DeviceStatus? FindMouse(bool debug)
+    private DeviceStatus? FindMouse(IHidBackend firstBackend, DeviceTarget? firstTarget, bool debug)
     {
         DeviceStatus? found = null;
         _activeBackend = null;
-        foreach (var index in Enumerable.Range(0, _backends.Count).OrderByDescending(index => index == _lastAnsweringBackend).ToArray())
+        foreach (var (index, backend) in _backends.Index().OrderByDescending(entry => entry.Item == firstBackend))
         {
-            var backend = _backends[index];
             DeviceStatus? status = null;
             try
             {
-                status = backend.ReadBatteryStatus(debug);
+                status = backend.ReadBatteryStatus(debug, backend == firstBackend ? firstTarget : null);
             }
             catch (Exception ex)
             {
@@ -148,7 +165,7 @@ public sealed class PulsarBatteryReader
 
             found = status;
             _activeBackend = backend;
-            _lastAnsweringBackend = index;
+            (_choice.Backend, _choice.Target) = (index, status.Target);
             if (status.Presence == MousePresence.InUse)
             {
                 break;

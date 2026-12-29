@@ -30,6 +30,7 @@ public sealed partial class MouseSettingsPage : Page
     private readonly Tween _noticeReveal;
     private MainViewModel? _viewModel;
     private MouseSettingsState? _shownState;
+    private DeviceTarget? _shownTarget;
     private (Control Control, FocusState State)? _parkedFocus;
 
     // Templating, range updates and teardown can raise input events without a user edit.
@@ -134,6 +135,12 @@ public sealed partial class MouseSettingsPage : Page
         _isUpdating = true;
         try
         {
+            if (viewModel.MouseSettingsTarget != _shownTarget)
+            {
+                DiscardInput();
+                _shownTarget = viewModel.MouseSettingsTarget;
+            }
+
             var state = viewModel.MouseSettingsState;
             var hasValues = state is MouseSettingsState.Ready or MouseSettingsState.LastKnown;
             if (state != _shownState)
@@ -162,6 +169,16 @@ public sealed partial class MouseSettingsPage : Page
         {
             _isUpdating = wasUpdating;
         }
+    }
+
+    /// <summary>What the user is just choosing was meant for the mouse on screen, not for the one that takes its place.</summary>
+    private void DiscardInput()
+    {
+        Dpi.DiscardInput();
+        DebounceSlider.DiscardDrag();
+        PollingRatePicker.CancelChoice();
+        LodPicker.CancelChoice();
+        SleepPicker.CancelChoice();
     }
 
     private void ApplySettings(MainViewModel viewModel, DeviceSettings settings, DeviceSettingsCapabilities capabilities)
@@ -299,6 +316,7 @@ public sealed partial class MouseSettingsPage : Page
             return;
         }
 
+        NoticeButton.Visibility = ToVisibility(error is not { CanRetry: false });
         var title = error?.Title ?? string.Empty;
         var message = error?.Message ?? Loc.T(
             !isLastKnown ? "The mouse did not answer, so these are its last known settings. Move it, then try again."
@@ -397,7 +415,7 @@ public sealed partial class MouseSettingsPage : Page
         // With the pointer a focused number box would only pop its spin buttons open.
         if (_viewModel?.MouseSettingsError is { } error
             && FocusManager.GetFocusedElement(XamlRoot) is Control { FocusState: FocusState.Keyboard }
-            && FocusEditor(SettingEdits.Field(error.Edits[^1])))
+            && FocusEditor(error.Field))
         {
             return;
         }
@@ -469,7 +487,7 @@ public sealed partial class MouseSettingsPage : Page
         RefreshIcon.Visibility = Visibility.Visible;
     }
 
-    private void Dpi_DpiRequested(object? sender, int dpi) => Change(new DeviceSettings(Dpi: dpi));
+    private void Dpi_DpiRequested(object? sender, DeviceSettings change) => Change(change);
 
     private void Dpi_StageRequested(object? sender, int stage) => Change(new DeviceSettings(DpiStage: stage));
 
@@ -481,6 +499,8 @@ public sealed partial class MouseSettingsPage : Page
 
     private void DebounceSlider_ValueRequested(object? sender, double value) =>
         Change(new DeviceSettings(DebounceMs: (int)Math.Round(value)));
+
+    private void DebounceSlider_DragEnded(object? sender, EventArgs e) => ApplyState();
 
     private void DebounceSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) =>
         DebounceText.Text = $"{Math.Round(e.NewValue)} ms";

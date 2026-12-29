@@ -42,9 +42,9 @@ public sealed class Sonix64Backend : IHidBackend
 
     public string Name => _descriptor.Model;
 
-    public DeviceStatus? ReadBatteryStatus(bool debug)
+    public DeviceStatus? ReadBatteryStatus(bool debug, DeviceTarget? preferred = null)
     {
-        return WithConfigInterface(debug, allowDeviceSwitch: true, (stream, dbg) =>
+        return WithConfigInterface(debug, allowDeviceSwitch: true, preferred?.WriterPath ?? _lastDevicePath, (stream, dbg) =>
         {
             var percentage = Sonix64Protocol.ReadBatteryPercent(stream, dbg);
             if (percentage is null)
@@ -72,13 +72,13 @@ public sealed class Sonix64Backend : IHidBackend
                 System.Diagnostics.Debug.WriteLine($"sonix64 battery={percentage} charging={charging} conn={connection}@{linkRateHz?.ToString() ?? "?"}Hz via={connectionName ?? "-"} fw={firmware ?? "-"}");
             }
 
-            return new DeviceStatus(percentage.Value, charging, Name, connection, connectionName, firmware, linkRateHz);
+            return new DeviceStatus(percentage.Value, charging, Name, connection, connectionName, firmware, linkRateHz, Target: CreateTarget(stream));
         });
     }
 
     public DeviceSettingsSnapshot? ReadSettingsSnapshot(bool debug)
     {
-        return WithConfigInterface(debug, allowDeviceSwitch: false, (stream, dbg) =>
+        return WithConfigInterface(debug, allowDeviceSwitch: false, _lastDevicePath, (stream, dbg) =>
         {
             // A sleeping mouse lets every register run into its full retry budget, about ten seconds in total.
             if (Sonix64Protocol.ReadBatteryPercent(stream, dbg) is null)
@@ -90,8 +90,8 @@ public sealed class Sonix64Backend : IHidBackend
                 PollingRateHz: Sonix64Protocol.ReadPollingRateHz(stream, dbg),
                 DebounceMs: Sonix64Protocol.ReadDebounceMs(stream, dbg),
                 MotionSync: Sonix64Protocol.ReadMotionSync(stream, dbg),
-                Dpi: Sonix64Protocol.ReadDpi(stream, dbg),
-                DpiStage: Sonix64Protocol.ReadDpiStage(stream, dbg),
+                Dpi: Sonix64Protocol.ReadDpiWithStage(stream, dbg, out var activeStage),
+                DpiStage: activeStage,
                 LodMm10: Sonix64Protocol.ReadLodMm10(stream, dbg),
                 AngleSnap: Sonix64Protocol.ReadAngleSnap(stream, dbg),
                 RippleControl: Sonix64Protocol.ReadRippleControl(stream, dbg));
@@ -119,7 +119,8 @@ public sealed class Sonix64Backend : IHidBackend
                     DebounceMinimumMs: 0,
                     DebounceMaximumMs: 30,
                     SleepValuesSeconds: [],
-                    WriteTrust: DeviceSettingsWriteTrust.HardwareVerified));
+                    WriteTrust: DeviceSettingsWriteTrust.HardwareVerified),
+                CreateTarget(stream));
         });
     }
 
@@ -133,9 +134,9 @@ public sealed class Sonix64Backend : IHidBackend
             return false;
         }
 
-        var result = WithConfigInterface(debug, allowDeviceSwitch: false, (stream, dbg) =>
+        var result = WithConfigInterface(debug, allowDeviceSwitch: false, _lastDevicePath, (stream, dbg) =>
         {
-            // The DPI register has no stage argument: a write always lands on the stage that is active now.
+            // WriteDpi checks this again right before its write; here it keeps a refused edit from being applied in part.
             if (changes.Dpi is not null
                 && changes.GetDpiTargetStage(Sonix64Protocol.ReadDpiStage(stream, dbg)) is null)
             {
@@ -172,7 +173,7 @@ public sealed class Sonix64Backend : IHidBackend
                 return (object)false;
             }
 
-            if (changes.Dpi is int dpi && !Sonix64Protocol.WriteDpi(stream, dpi, dbg))
+            if (changes is { Dpi: int dpi, DpiStage: int dpiStage } && !Sonix64Protocol.WriteDpi(stream, dpi, dpiStage, dbg))
             {
                 return (object)false;
             }
@@ -250,9 +251,13 @@ public sealed class Sonix64Backend : IHidBackend
         return _firmwareVersion;
     }
 
+    private DeviceTarget CreateTarget(HidStream stream) =>
+        new(Name, stream.Device.DevicePath, stream.Device.DevicePath);
+
     private T? WithConfigInterface<T>(
         bool debug,
         bool allowDeviceSwitch,
+        string? firstPath,
         Func<HidStream, bool, T?> read)
         where T : class
     {
@@ -266,7 +271,7 @@ public sealed class Sonix64Backend : IHidBackend
                                  StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(device => string.Equals(
                 device.DevicePath,
-                _lastDevicePath,
+                firstPath,
                 StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(d => d.DevicePath) // mi_03 is the config interface; probe it before mi_02
             .ToList();

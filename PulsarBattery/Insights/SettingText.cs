@@ -22,6 +22,13 @@ internal static class SettingText
         _ => throw new ArgumentOutOfRangeException(nameof(field)),
     };
 
+    /// <summary>The setting a change is about. Every stage has its own DPI, so there the stage is part of the name.</summary>
+    public static string Name(DeviceSettings change)
+    {
+        var name = Name(SettingEdits.Field(change));
+        return change is { Dpi: not null, DpiStage: int stage } ? $"{name} ({Format("Stage {0}", stage)})" : name;
+    }
+
     /// <summary>"30 s", "2 min" or "1 min 30 s": some mice store any multiple of ten seconds.</summary>
     public static string Duration(int seconds) =>
         seconds < 60 ? Format("{0} s", seconds)

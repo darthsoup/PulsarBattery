@@ -26,6 +26,7 @@ public enum MousePresence
 /// Kept separate from the display name because several editions share that name.
 /// </param>
 /// <param name="IsMouseOnline">False when a receiver repeats the last level of a mouse it cannot reach.</param>
+/// <param name="Target">The connection that answered; a settings read of the same mouse names the same one.</param>
 public sealed record DeviceStatus(
     int Percentage,
     bool IsCharging,
@@ -38,7 +39,8 @@ public sealed record DeviceStatus(
     int? SignalStrength = null,
     string? DongleFirmwareVersion = null,
     int? ProtocolModelId = null,
-    bool IsMouseOnline = true)
+    bool IsMouseOnline = true,
+    DeviceTarget? Target = null)
 {
     public MousePresence Presence =>
         !IsMouseOnline ? MousePresence.OutOfReach

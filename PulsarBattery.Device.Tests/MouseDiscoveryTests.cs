@@ -172,6 +172,20 @@ public sealed class MouseDiscoveryTests
     }
 
     [Fact]
+    public void AnX2ThatAnsweredAnotherReaderIsNoLongerTakenForSilent()
+    {
+        var missed = CreateX2("a", new() { Battery = 30, Silent = true });
+        var used = CreateX2("b", new() { Battery = 80 });
+        var backend = new X2V1Backend(_ => [missed.Reader!, used.Reader!]);
+        Assert.Equal(80, backend.ReadBatteryStatus(debug: false)?.Percentage);
+
+        missed.Silent = false;
+        var target = new X2V1Backend(_ => [missed.Reader!]).ReadBatteryStatus(debug: false)?.Target;
+
+        Assert.Equal(30, backend.ReadBatteryStatus(debug: false, target)?.Percentage);
+    }
+
+    [Fact]
     public void SonixMouseThatMovedToTheCableIsFoundInTheSameRead()
     {
         var onReceiver = new FakeSonixMouse();
@@ -185,6 +199,20 @@ public sealed class MouseDiscoveryTests
         onReceiver.Requests.Clear();
         Assert.Equal(ConnectionKind.Wired, backend.ReadBatteryStatus(debug: false)?.Connection);
         Assert.Empty(onReceiver.Requests);
+    }
+
+    [Fact]
+    public void SonixAsksTheMouseAnotherReaderUsesBeforeItsOwn()
+    {
+        FakeHidDevice own = new(0x3710, 0x5403, "b", new FakeSonixMouse(), feature: 65);
+        FakeHidDevice shared = new(0x3710, 0x5403, "a", new FakeSonixMouse(), feature: 65);
+        var descriptor = new DeviceDescriptor("X2 V3 eS", 0x3710, [0x5403], [0x5403]);
+        var target = new Sonix64Backend(descriptor, _ => [shared]).ReadBatteryStatus(debug: false)?.Target;
+        var backend = new Sonix64Backend(descriptor, _ => [own, shared]);
+        Assert.NotEqual(target, backend.ReadBatteryStatus(debug: false)?.Target);
+
+        Assert.Equal(target, backend.ReadBatteryStatus(debug: false, target)?.Target);
+        Assert.Equal(target, backend.ReadBatteryStatus(debug: false)?.Target);
     }
 
     [Fact]

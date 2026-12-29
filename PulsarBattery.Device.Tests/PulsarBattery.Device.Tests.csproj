@@ -47,6 +47,7 @@
     <Compile Include="..\PulsarBattery\Services\DeviceImageService.cs" Link="App\DeviceImageService.cs" />
     <Compile Include="..\PulsarBattery\Insights\*.cs" Link="App\%(Filename)%(Extension)" />
     <Compile Include="..\PulsarBattery\Models\BatteryReading.cs" Link="App\BatteryReading.cs" />
+    <Compile Include="..\PulsarBattery\ViewModels\MainViewModel.MouseSettings.cs" Link="App\MainViewModel.MouseSettings.cs" />
     <Compile Include="..\PulsarBattery\Tools\LocalizationService.cs" Link="App\LocalizationService.cs" />
     <Compile Include="..\PulsarBattery\Tools\JsonContext.cs" Link="App\JsonContext.cs" />
     <Compile Include="..\PulsarBattery\Tools\Log.cs" Link="App\Log.cs" />

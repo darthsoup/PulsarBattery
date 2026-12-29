@@ -47,7 +47,7 @@ public sealed partial class SettingTitle : UserControl
         SavedMark.Opacity = step == SettingWriteStep.Saved ? 1 : 0;
         SavedMark.ScaleTransition = Motion.IsEnabled ? new Vector3Transition { Duration = TimeSpan.FromMilliseconds(250) } : null;
         SavedMark.Scale = step == SettingWriteStep.Saved ? Vector3.One : new Vector3(0.4f, 0.4f, 1);
-        if (step != SettingWriteStep.Failed)
+        if (step is SettingWriteStep.Started or SettingWriteStep.Saved)
         {
             _timer.Interval = step == SettingWriteStep.Started ? RingDelay : MarkDuration;
             _timer.Start();

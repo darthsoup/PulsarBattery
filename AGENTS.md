@@ -24,7 +24,7 @@ Protocol, catalog, checksum, DPI-codec and app-service regression tests live in 
 
 Three projects (`PulsarBattery.slnx`):
 
-**`PulsarBattery.Device`**: platform-agnostic class library, HID via [HidSharp](https://github.com/IntergatedCircuits/HidSharp). `IHidBackend` (per-protocol backend), `CmouseLegacyBackend` / `X2V1Backend` / `Sonix64Backend`, `HidHelpers` (shared read/write/parse), `DeviceStatus` (immutable status record).
+**`PulsarBattery.Device`**: platform-agnostic class library, HID via [HidSharp](https://github.com/IntergatedCircuits/HidSharp). `IHidBackend` (per-protocol backend), `CmouseLegacyBackend` / `X2V1Backend` / `Sonix64Backend`, `HidHelpers` (shared read/write/parse), `DeviceStatus` (immutable status record), `DeviceTarget` (the one connection a status or settings snapshot came from; it holds device paths, so never show or log them).
 
 **`PulsarBattery`**: WinUI 3 app, x64 only. No DI container; services are instantiated directly.
 
@@ -32,7 +32,7 @@ Three projects (`PulsarBattery.slnx`):
 
 - `Program.cs` is the entry point (`DISABLE_XAML_GENERATED_MAIN`), so a second start ends before WinUI, settings or HID are touched. `SingleInstance` lets the newest version win: an older or equal start only opens the running window. Local builds are `0.0.0` and never replace a release.
 - `BundleGuard` keeps the files open that .NET extracts to `%TEMP%\.net`, because temp cleaners delete them under the running app, and removes the leftovers of older versions.
-- `PulsarBatteryReader`: takes its backends from `DeviceRegistry.CreateBackends()` and asks the last answering one first. Only a mouse in use (`MousePresence.InUse`) ends the search; one on the cable or out of reach is held as a fallback. All reads serialized through the static `GlobalReadLock`.
+- `PulsarBatteryReader`: takes its backends from `DeviceRegistry.CreateBackends()` and asks the mouse that answered last first. All readers of the app share that `MouseChoice`, so window and monitor settle on the same mouse; which one a reader may write to stays its own. Only a mouse in use (`MousePresence.InUse`) ends the search; one on the cable or out of reach is held as a fallback. An edit carries the `DeviceTarget` of the snapshot it was made from, and `ApplyDeviceSettings` refuses it once settings of another one were read: two mice of one model look the same otherwise. All reads serialized through the static `GlobalReadLock`.
 - `BatteryMonitor`: background `Task.Run` loop (5s tick). Owns its own reader and alerts only from fresh, valid readings. A missed reading stops the alarm only at a regular check of an unlocked session, because a mouse falls asleep soon after its user locks the PC and leaves. Never touches UI. Uses `SystemEvents.SessionSwitch` to wake immediately on workstation lock/unlock and reconciles WTS session state on each 5s tick. Selects the current lock threshold after HID reads; the 10s post-lock window starts at the lock event. A missed check is repeated after one minute, a threshold of 0 turns its warning off, and another mouse on the cable does not withdraw a warning. Timing and cooldowns use monotonic timestamps. The hidden app keeps normal process priority while EcoQoS remains enabled.
 - `LowBatteryNotifier` decides what a warning shows and plays and whether it reached anybody; `NotificationHelper` is its static front for toasts and sound. Low-battery sounds play independently of the muted toast, honoring `EnableBeeps`. The default is Windows `Media/Alarm02.wav`; custom files use the same path. `AlarmSoundPlayer` owns playback lifetime and invalidates pending starts on stop/replacement/shutdown. `WindowsAlarmAudio` creates a one-shot `MediaPlayer` per output. Optional `PlayAlarmOnAllAudioDevices` enumerates enabled outputs for each alarm, without adding a duplicate default output; enumeration failure/timeout falls back to the default. Audio diagnostics must never interrupt playback or shutdown.
 - `MainViewModel`: a *second* polling loop, on a `DispatcherTimer`, driving all UI state plus history logging. Split by topic into partial files (`.MouseSettings`, `.Preferences`, `.DeviceImage`). Manual `INotifyPropertyChanged` (not CommunityToolkit `[ObservableProperty]`).
@@ -46,7 +46,8 @@ Both polling loops read the device independently. That is intentional, and `Glob
 ### Adding a device backend
 1. Implement `IHidBackend` in `PulsarBattery.Device`.
 2. Register it in `DeviceRegistry.CreateBackends()` (order = probe order until one has answered).
-3. A DPI write names its stage in `DeviceSettings.DpiStage`; refuse it when another stage is active, because the button on the mouse may have switched since the last read.
+3. A DPI write names its stage in `DeviceSettings.DpiStage`; refuse it when another stage is active, because the button on the mouse may have switched since the last read. The Sonix write cannot name a stage, so its stage is read right before and after, and a change counts as a failure.
+4. Name the same `DeviceTarget` in every status and settings snapshot of one connection, and ask the `preferred` one first.
 
 ### Settings & storage
 - `AppSettings` is an immutable `record`. Mutate via `AppSettingsService.Update(s => s with { ... })`.
@@ -92,6 +93,7 @@ Consequences worth keeping:
 - Never persist from a null or untagged selection. `LanguageComboBox` items are declared in XAML and the "Auto" item carries `Tag="auto"`, a UI-only sentinel mapping to a null `AppSettings.Language`; a null `Tag` made "user picked Auto" indistinguishable from "fired with no selection" and wiped the saved language.
 - `StartWithWindowsToggle` has **no** `IsOn` binding. A `Mode=OneWay` x:Bind pushes on load and raises `Toggled`, re-entering the autostart install flow. `IsOn` is only set through the latched `ApplyStartWithWindowsToggleState`. The one exception is the update offer at the end of `Loaded`: it sets `IsOn` without the latch, so that `Toggled` opens the install dialog.
 - Settings and mouse inputs use guarded synchronization and explicit handlers. Keep guards active during capability, range and value updates; reject non-finite numeric input and gate mouse edits on write capability. A running read or write disables nothing: `SettingEdits` queues edits, and the page shows them until the mouse confirms or refuses them.
+- A mouse edit belongs to the `DeviceTarget` and, for DPI, the stage that were on screen when the user began to choose. When either changes, a drag, typed text or an open list is discarded (`DiscardInput`), and edits waiting for another target become a notice without a retry button. A newer edit of the same setting and stage makes an older one and its failure obsolete.
 - `F5` refreshes battery status, or the mouse settings while their page is open; `Ctrl+1` through `Ctrl+4` navigate to Dashboard, Mouse settings, History and Settings.
 
 ### Threading

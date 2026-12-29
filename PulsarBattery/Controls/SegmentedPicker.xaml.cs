@@ -108,6 +108,13 @@ public sealed partial class SegmentedPicker : UserControl
         }
     }
 
+    /// <summary>Ends a press or an open list without a choice, because what it was meant for is gone.</summary>
+    public void CancelChoice()
+    {
+        DropDown.IsDropDownOpen = false;
+        _buttons.ForEach(button => button.ReleasePointerCaptures());
+    }
+
     public bool FocusSelection(FocusState state) => DropDown.Visibility == Visibility.Visible
         ? DropDown.Focus(state)
         : _buttons.Find(button => button.IsTabStop)?.Focus(state) == true;

@@ -49,7 +49,7 @@ public sealed class X2V1Backend : IHidBackend
         _enumerateDevices = enumerateDevices;
     }
 
-    public DeviceStatus? ReadBatteryStatus(bool debug)
+    public DeviceStatus? ReadBatteryStatus(bool debug, DeviceTarget? preferred = null)
     {
         var devices = GetDevices();
         if (devices.Count == 0)
@@ -66,7 +66,14 @@ public sealed class X2V1Backend : IHidBackend
 
         var endpoints = devices.Select(DescribeEndpoint).ToArray();
         var uniqueTarget = SelectSettingsTarget(endpoints);
-        var targets = OrderProbeTargets(endpoints, _lastTarget, _silentTargets);
+        var first = preferred is null ? _lastTarget : new Target(preferred.WriterPath, preferred.ReaderPath);
+        if (preferred is not null)
+        {
+            // It answered another reader since. Two readers that take each other's mouse for silent would never agree.
+            _silentTargets.RemoveWhere(target => SameTarget(target, first));
+        }
+
+        var targets = OrderProbeTargets(endpoints, first, _silentTargets);
         _silentTargets.IntersectWith(targets);
         var answeredWriters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         (DeviceStatus Status, Target Target, bool Confirmed)? found = null;
@@ -223,7 +230,7 @@ public sealed class X2V1Backend : IHidBackend
                 || SameTarget(target, uniqueTarget)
                 || info is not null;
             return (
-                new DeviceStatus(battery, charging, Name, connection, connectionName, firmware, linkRateHz, voltageMv, signal, dongleFirmware, IsMouseOnline: !isOffline),
+                new DeviceStatus(battery, charging, Name, connection, connectionName, firmware, linkRateHz, voltageMv, signal, dongleFirmware, IsMouseOnline: !isOffline, Target: CreateTarget(target)),
                 confirmed);
         }
         catch
@@ -245,6 +252,7 @@ public sealed class X2V1Backend : IHidBackend
     private const ushort AddrSysConfig = 0x0000;   // rate, stage count, active stage
     private const ushort AddrLod = 0x000A;
     private const ushort AddrDpiPair1 = 0x000C;    // stages 1+2; +8 per further pair
+    private const int DpiRecordLength = 4;
 
     /// <summary>DPI step for this sensor: stage values are stored as (raw + 1) x step.</summary>
     private const int DpiBaseStep = 50;
@@ -350,13 +358,16 @@ public sealed class X2V1Backend : IHidBackend
             var adv = ReadEepromPairs(writer, reader, transport, AddrAdvParams, 5, debug);
             var lod = ReadEepromPairs(writer, reader, transport, AddrLod, 1, debug);
 
-            int? activeStage = sys is not null && sys[2] >= 1 && sys[2] <= sys[1] ? sys[2] : null;
+            var stageCount = GetDpiStageCount(sys);
+            int? activeStage = sys is not null && sys[2] >= 1 && sys[2] <= stageCount ? sys[2] : null;
             int? dpi = null;
             if (activeStage is int stage)
             {
                 // Stages are stored two per block, four bytes each.
                 var block = (ushort)(AddrDpiPair1 + (((stage - 1) / 2) * 8));
-                var response = Exchange(writer, reader, Legacy17Protocol.BuildEepromReadPacket(OutputReportId, block, 8), Legacy17Protocol.CmdGetEeprom, transport, debug);
+                var response = IsInDpiRegion(block, 8)
+                    ? Exchange(writer, reader, Legacy17Protocol.BuildEepromReadPacket(OutputReportId, block, 8), Legacy17Protocol.CmdGetEeprom, transport, debug)
+                    : null;
                 if (response is not null
                     && Legacy17Protocol.TryParseEepromResponse(
                         response,
@@ -434,7 +445,7 @@ public sealed class X2V1Backend : IHidBackend
                 WritablePollingRatesHz,
                 WritableLodValuesMm10,
                 [WritableDpiRange],
-                DpiStageCount: sys?[1] ?? 0,
+                DpiStageCount: stageCount,
                 DebounceMinimumMs: 0,
                 DebounceMaximumMs: 15,
                 SleepValuesSeconds: WritableSleepValuesSeconds,
@@ -444,7 +455,7 @@ public sealed class X2V1Backend : IHidBackend
             SetCurrentTarget(target, confirmed: true);
             _lastSettingsTarget = target;
             _lastSettingsWritable = writable;
-            return new DeviceSettingsSnapshot(settings, capabilities);
+            return new DeviceSettingsSnapshot(settings, capabilities, CreateTarget(target));
         }
         catch
         {
@@ -724,7 +735,7 @@ public sealed class X2V1Backend : IHidBackend
 
         if (changes.Dpi is null && changes.DpiStage is int stage)
         {
-            if (sys is null || stage > sys[1])
+            if (sys is null || stage > GetDpiStageCount(sys))
             {
                 return null;
             }
@@ -740,14 +751,19 @@ public sealed class X2V1Backend : IHidBackend
             if (sys is null
                 || changes.GetDpiTargetStage(sys[2]) is not int targetStage
                 || targetStage < 1
-                || targetStage > sys[1])
+                || targetStage > GetDpiStageCount(sys))
             {
                 return null;
             }
 
             var stageIndex = targetStage - 1;
             var blockAddress = (ushort)(AddrDpiPair1 + ((stageIndex / 2) * 8) + ((stageIndex % 2) * 4));
-            var original = ReadRawBlock(writer, reader, transport, blockAddress, 4, debug);
+            if (!IsInDpiRegion(blockAddress, DpiRecordLength))
+            {
+                return null;
+            }
+
+            var original = ReadRawBlock(writer, reader, transport, blockAddress, DpiRecordLength, debug);
             if (original is null)
             {
                 return null;
@@ -755,7 +771,7 @@ public sealed class X2V1Backend : IHidBackend
 
             // Plain low-byte encoding only, matching WritableDpiRange (no exponent bits).
             var raw = (byte)((dpi / DpiBaseStep) - 1);
-            var desired = new byte[4];
+            var desired = new byte[DpiRecordLength];
             desired[0] = raw;
             desired[1] = raw;
             desired[2] = 0x00;
@@ -765,6 +781,13 @@ public sealed class X2V1Backend : IHidBackend
 
         return operations;
     }
+
+    /// <summary>Zero when the mouse reports more stages than the DPI region holds: the count cannot be trusted then.</summary>
+    private static int GetDpiStageCount(byte[]? sys) => sys?[1] is <= Legacy17DpiCodec.StageCount and var count ? count : 0;
+
+    /// <summary>What follows the last stage belongs to other settings and must never be taken for a DPI value.</summary>
+    internal static bool IsInDpiRegion(int address, int length) =>
+        address >= AddrDpiPair1 && address + length <= AddrDpiPair1 + (Legacy17DpiCodec.StageCount * DpiRecordLength);
 
     private static byte[]? ReadRawBlock(HidStream writer, HidStream reader, string transport, ushort address, int length, bool debug)
     {
@@ -964,6 +987,8 @@ public sealed class X2V1Backend : IHidBackend
         SafeLength(device.GetMaxFeatureReportLength),
         SafeLength(device.GetMaxInputReportLength),
         SafeLength(device.GetMaxOutputReportLength));
+
+    private DeviceTarget CreateTarget(Target target) => new(Name, target.WriterPath, target.ReaderPath);
 
     private static bool SamePath(string left, string right)
         => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);

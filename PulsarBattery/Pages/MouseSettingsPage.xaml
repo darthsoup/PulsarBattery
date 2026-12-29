@@ -158,7 +158,8 @@
                                                             Width="184"
                                                             IsThumbToolTipEnabled="False"
                                                             ValueChanged="DebounceSlider_ValueChanged"
-                                                            ValueRequested="DebounceSlider_ValueRequested" />
+                                                            ValueRequested="DebounceSlider_ValueRequested"
+                                                            DragEnded="DebounceSlider_DragEnded" />
                                     <TextBlock x:Name="DebounceText"
                                                MinWidth="44"
                                                TextAlignment="Right"

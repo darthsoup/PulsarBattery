@@ -13,7 +13,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
 {
     private const byte ReportId = Legacy17Protocol.OutputReportId;
     private const int PacketLength = 17;
-    private const int DpiStageCount = 6;
+    private const int DpiStageCount = Legacy17DpiCodec.StageCount;
     private const int DefaultAttempts = 5;
 
     private const ushort AddrReportRate = 0x0000;
@@ -91,7 +91,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
 
     public string Name => _lastProfile?.Model.Trim() ?? "Pulsar cMouse";
 
-    public DeviceStatus? ReadBatteryStatus(bool debug)
+    public DeviceStatus? ReadBatteryStatus(bool debug, DeviceTarget? preferred = null)
     {
         (DeviceStatus Status, HidDevice Device, CmouseDeviceProfile Profile)? fallback = null;
 
@@ -166,8 +166,9 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 voltageMv,
                 signal,
                 dongleFirmware,
-                ProtocolModelId: (context.Profile.Cid << 8) | context.Profile.Mid,
-                IsMouseOnline: online != false);
+                ProtocolModelId: GetModelId(context.Profile),
+                IsMouseOnline: online != false,
+                Target: CreateTarget(context));
             if (activeSession || status.Presence == MousePresence.InUse)
             {
                 return status;
@@ -181,7 +182,8 @@ public sealed class CmouseLegacyBackend : IHidBackend
 
             return null;
         },
-            getAttempts: GetAttempts);
+            getAttempts: GetAttempts,
+            firstPath: preferred?.WriterPath);
 
         // The receiver answers battery/status even while the mouse sleeps, so avoid toggling driver mode
         // every poll; fall back to a full cMouse session only when the passive read fails.
@@ -309,7 +311,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
             _lastSettingsDevicePath = context.Device.DevicePath;
             _lastSettingsProfile = context.Profile;
             _lastSettingsWritable = writable;
-            return new DeviceSettingsSnapshot(values, capabilities);
+            return new DeviceSettingsSnapshot(values, capabilities, CreateTarget(context));
         });
     }
 
@@ -538,11 +540,12 @@ public sealed class CmouseLegacyBackend : IHidBackend
         Func<SessionContext, T?> action,
         string? requiredDevicePath = null,
         CmouseDeviceProfile? requiredProfile = null,
-        Func<HidDevice, int>? getAttempts = null)
+        Func<HidDevice, int>? getAttempts = null,
+        string? firstPath = null)
         where T : class
     {
         var expectedProfile = requiredProfile ?? (allowDeviceSwitch ? null : _lastProfile);
-        foreach (var device in EnumerateCandidates(allowDeviceSwitch, requiredDevicePath))
+        foreach (var device in EnumerateCandidates(allowDeviceSwitch, requiredDevicePath, firstPath))
         {
             HidStream? stream = null;
             SessionContext? context = null;
@@ -630,6 +633,11 @@ public sealed class CmouseLegacyBackend : IHidBackend
         return null;
     }
 
+    private static int GetModelId(CmouseDeviceProfile profile) => (profile.Cid << 8) | profile.Mid;
+
+    private static DeviceTarget CreateTarget(SessionContext context) =>
+        new(nameof(CmouseLegacyBackend), context.Device.DevicePath, context.Device.DevicePath, GetModelId(context.Profile));
+
     private void RememberDevice(string devicePath, CmouseDeviceProfile profile)
     {
         if (!string.Equals(_lastSettingsDevicePath, devicePath, StringComparison.OrdinalIgnoreCase)
@@ -651,9 +659,10 @@ public sealed class CmouseLegacyBackend : IHidBackend
 
     private IEnumerable<HidDevice> EnumerateCandidates(
         bool allowDeviceSwitch,
-        string? requiredDevicePath = null)
+        string? requiredDevicePath,
+        string? firstPath)
     {
-        var preferredPath = requiredDevicePath ?? _lastDevicePath;
+        var preferredPath = requiredDevicePath ?? firstPath ?? _lastDevicePath;
         var candidates = _enumerateDevices(CmouseDeviceCatalog.VendorId)
             .Where(device => CmouseDeviceCatalog.ProductIds.Contains(device.ProductID)
                              && SafeLength(device.GetMaxOutputReportLength) >= PacketLength

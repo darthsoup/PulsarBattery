@@ -10,6 +10,7 @@ public sealed partial class SettingSlider : Slider
 {
     private bool _isShowing;
     private bool _hasDraggedValue;
+    private bool _isDragDiscarded;
 
     public SettingSlider()
     {
@@ -20,7 +21,13 @@ public sealed partial class SettingSlider : Slider
     /// <summary>Raised with the final value of a drag or click, and for every step with the keyboard.</summary>
     public event EventHandler<double>? ValueRequested;
 
+    /// <summary>Raised after every drag, so the owner can show what <see cref="Show"/> ignored in the meantime.</summary>
+    public event EventHandler? DragEnded;
+
     public bool IsDragging { get; private set; }
+
+    /// <summary>Lets the user finish a drag without reporting its value, because what it was meant for is gone.</summary>
+    public void DiscardDrag() => _isDragDiscarded = IsDragging;
 
     /// <summary>Moves the thumb without reporting it; a drag of the user goes first.</summary>
     public void Show(double value)
@@ -49,8 +56,11 @@ public sealed partial class SettingSlider : Slider
         base.OnApplyTemplate();
     }
 
-    private void Container_PointerPressed(object sender, PointerRoutedEventArgs e) =>
+    private void Container_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
         IsDragging = e.GetCurrentPoint(null).Properties.IsLeftButtonPressed;
+        _isDragDiscarded = false;
+    }
 
     private void Container_PointerReleased(object sender, PointerRoutedEventArgs e) => FinishDrag();
 
@@ -74,11 +84,21 @@ public sealed partial class SettingSlider : Slider
 
     private void FinishDrag()
     {
+        if (!IsDragging)
+        {
+            return;
+        }
+
         IsDragging = false;
         if (_hasDraggedValue)
         {
             _hasDraggedValue = false;
-            ValueRequested?.Invoke(this, Value);
+            if (!_isDragDiscarded)
+            {
+                ValueRequested?.Invoke(this, Value);
+            }
         }
+
+        DragEnded?.Invoke(this, EventArgs.Empty);
     }
 }

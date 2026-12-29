@@ -101,7 +101,7 @@ internal sealed class FakeLegacyMouse : FakeMouse
     public FakeLegacyMouse()
     {
         SetPair(0x0000, 0x01);
-        SetPair(0x0002, 4);
+        StageCount = 4;
         ActiveStage = 2;
         SetPair(0x000A, 0x01);
         foreach (var address in new[] { 0x00A9, 0x00AB, 0x00AF, 0x00B1 })
@@ -111,7 +111,7 @@ internal sealed class FakeLegacyMouse : FakeMouse
 
         SetPair(0x00AD, 6);
         SetPair(0x00B7, 6);
-        for (var stage = 1; stage <= 4; stage++)
+        for (var stage = 1; stage <= 6; stage++)
         {
             var raw = (byte)((stage * 8) - 1);
             byte[] record = [raw, raw, 0, unchecked((byte)(0x55 - (2 * raw)))];
@@ -144,10 +144,17 @@ internal sealed class FakeLegacyMouse : FakeMouse
     /// <summary>The collection that delivers the answers; X2 V1 splits it from the one that takes requests.</summary>
     public FakeHidDevice? Reader { get; set; }
 
+    public byte StageCount
+    {
+        set => SetPair(0x0002, value);
+    }
+
     public byte ActiveStage
     {
         set => SetPair(StageAddress, value);
     }
+
+    public byte[] CopyEeprom() => [.. _eeprom];
 
     public int ReadDpi(int stage, int step) => (_eeprom[DpiAddress + ((stage - 1) * 4)] + 1) * step;
 
@@ -224,6 +231,9 @@ internal sealed class FakeSonixMouse : FakeMouse
     /// <summary>Category and register of every request, in order.</summary>
     public List<(byte Category, byte Register)> Requests { get; } = [];
 
+    /// <summary>The DPI button: right after the answer to the next request for this DPI register, this stage becomes active.</summary>
+    public Queue<(byte Register, byte Stage)> ButtonPresses { get; } = [];
+
     public int ReadDpi(int stage) => _dpiByStage[stage - 1];
 
     public override void Receive(ReadOnlySpan<byte> packet, FakeHidStream stream)
@@ -265,5 +275,9 @@ internal sealed class FakeSonixMouse : FakeMouse
         }
 
         stream.SetFeatureReply(reply);
+        if (request.Item1 == 0x05 && ButtonPresses.TryPeek(out var press) && press.Register == request.Item2)
+        {
+            ActiveStage = ButtonPresses.Dequeue().Stage;
+        }
     }
 }
