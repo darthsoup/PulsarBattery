@@ -50,7 +50,10 @@ internal sealed class SingleInstance
     private readonly EventWaitHandle _show;
     private readonly EventWaitHandle _shown;
     private readonly EventWaitHandle _exit;
+    private readonly EventWaitHandle _stays;
     private readonly string _versionName;
+    private readonly string _exitVersionName;
+    private Version _version = new(0, 0, 0);
     private MemoryMappedFile? _publishedVersion;
     private bool _isOwner;
 
@@ -71,7 +74,9 @@ internal sealed class SingleInstance
         _show = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-show", options);
         _shown = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-shown", options);
         _exit = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-exit", options);
+        _stays = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-stays", options);
         _versionName = $@"Local\{name}-version";
+        _exitVersionName = $@"Local\{name}-exit-version";
     }
 
     public static SingleInstance ForCurrentUser() => new(Path.Combine(
@@ -108,9 +113,9 @@ internal sealed class SingleInstance
     /// <summary>True when this process should run the app; false when the running copy serves the user.</summary>
     public bool TryClaim(LaunchKind launch, Version version)
     {
-        version = Normalize(version);
+        _version = version = Normalize(version);
         var isRunning = !TryOwn(TimeSpan.Zero);
-        var running = isRunning ? ReadRunningVersion() : null;
+        var running = isRunning ? ReadVersion(_versionName) : null;
         var decision = Decide(launch, isRunning, version, running);
         Log.Info(nameof(SingleInstance), $"{launch}, version {version}, running {running?.ToString() ?? (isRunning ? "unknown" : "none")}: {decision}.");
         switch (decision)
@@ -119,10 +124,12 @@ internal sealed class SingleInstance
                 return false;
 
             case LaunchDecision.ReplaceRunningCopy:
-                _exit.Set();
-                TryOwn(ResponseTimeout);
-                // A request nobody took would otherwise end this process once it listens itself.
-                _exit.Reset();
+                // The copy that stays runs next to a hung one and is at least as new as this start.
+                if (RequestExit() && launch == LaunchKind.Background)
+                {
+                    return false;
+                }
+
                 break;
 
             case LaunchDecision.WaitThenStart:
@@ -136,12 +143,16 @@ internal sealed class SingleInstance
             return false;
         }
 
-        if (!_isOwner)
+        if (_isOwner)
         {
+            _publishedVersion = Publish(_versionName);
+        }
+        else
+        {
+            // Without publishing: later starts compare themselves with the owner of the mutex.
             Log.Warn(nameof(SingleInstance), "The running copy does not respond. Starting next to it.");
         }
 
-        PublishVersion(version);
         return true;
     }
 
@@ -155,14 +166,22 @@ internal sealed class SingleInstance
                 // Started next to a hung copy, this one takes over as soon as that copy is gone.
                 switch (Wait(_isOwner ? [_exit, _show] : [_exit, _show, _owner], Timeout.InfiniteTimeSpan))
                 {
-                    case 0:
+                    case 0 when ReadVersion(_exitVersionName) > _version:
                         exit();
+                        // Further requests belong to the copy that starts instead, in case this exit hangs.
+                        // But the end of this thread would free an inherited mutex before the last save.
+                        Thread.Sleep(Timeout.Infinite);
+                        break;
+                    // A copy next to a hung one can be newer than the start that wants to replace the hung one.
+                    case 0:
+                        _stays.Set();
                         break;
                     case 1:
                         show();
                         break;
                     case 2:
                         _isOwner = true;
+                        _publishedVersion = Publish(_versionName);
                         break;
                 }
             }
@@ -175,6 +194,25 @@ internal sealed class SingleInstance
 
     /// <summary>Tells a waiting second start that the user sees the window.</summary>
     public void ConfirmShown() => _shown.Set();
+
+    /// <summary>Waits for the exit of the running copy. True when a copy answers that it stays.</summary>
+    private bool RequestExit()
+    {
+        using var version = Publish(_exitVersionName);
+        _stays.Reset();
+        _exit.Set();
+        var signal = Wait([_owner, _stays], ResponseTimeout);
+        _isOwner = signal == 0;
+        // A request nobody took would otherwise reach this process once it listens itself.
+        _exit.Reset();
+        if (signal != 1)
+        {
+            return false;
+        }
+
+        Log.Info(nameof(SingleInstance), "The older copy hangs, and one that is new enough already runs next to it.");
+        return true;
+    }
 
     private bool ShowRunningCopy()
     {
@@ -212,25 +250,28 @@ internal sealed class SingleInstance
         }
     }
 
-    private void PublishVersion(Version version)
+    /// <summary>Other processes read the version of this one until the result is closed.</summary>
+    private MemoryMappedFile? Publish(string name)
     {
         try
         {
-            _publishedVersion = MemoryMappedFile.CreateOrOpen(_versionName, sizeof(long));
-            using var view = _publishedVersion.CreateViewAccessor(0, sizeof(long));
-            view.Write(0, PublishedMark | ((long)version.Major << 32) | ((long)version.Minor << 16) | (long)version.Build);
+            var map = MemoryMappedFile.CreateOrOpen(name, sizeof(long));
+            using var view = map.CreateViewAccessor(0, sizeof(long));
+            view.Write(0, PublishedMark | ((long)_version.Major << 32) | ((long)_version.Minor << 16) | (long)_version.Build);
+            return map;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Error(nameof(SingleInstance), ex);
+            return null;
         }
     }
 
-    private Version? ReadRunningVersion()
+    private static Version? ReadVersion(string name)
     {
         try
         {
-            using var map = MemoryMappedFile.OpenExisting(_versionName, MemoryMappedFileRights.Read);
+            using var map = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.Read);
             using var view = map.CreateViewAccessor(0, sizeof(long), MemoryMappedFileAccess.Read);
             var value = view.ReadInt64(0);
             return value == 0 ? null : new Version((int)(value >> 32) & 0xFFFF, (int)(value >> 16) & 0xFFFF, (int)value & 0xFFFF);

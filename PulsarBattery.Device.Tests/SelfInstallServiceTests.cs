@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Security.AccessControl;
 using System.Text;
 using PulsarBattery.Services;
 
@@ -19,6 +20,7 @@ public sealed class SelfInstallServiceTests : IDisposable
 
     private string InstallDirectory => Path.Combine(_directory, "installed");
     private string InstalledExecutable => Path.Combine(InstallDirectory, "PulsarBattery.exe");
+    private string RenamedInstallation => Path.Combine(InstallDirectory, "PulsarBattery (1).exe");
     private string SourceExecutable => Path.Combine(_directory, "download", "PulsarBattery.exe");
 
     [Fact]
@@ -68,8 +70,7 @@ public sealed class SelfInstallServiceTests : IDisposable
     public void RenamedDownloadReplacesTheInstalledVersionAndIsCleanedUp()
     {
         var renamedSource = Path.Combine(_directory, "download", "PulsarBattery (1).exe");
-        var renamedInstallation = Path.Combine(InstallDirectory, "PulsarBattery (1).exe");
-        foreach (var path in new[] { renamedSource, renamedInstallation, InstalledExecutable })
+        foreach (var path in new[] { renamedSource, RenamedInstallation, InstalledExecutable })
         {
             File.WriteAllBytes(path, [1, 2, 3]);
         }
@@ -79,7 +80,7 @@ public sealed class SelfInstallServiceTests : IDisposable
             Path.Combine(SelfInstallService.GetInstallDirectory(), "PulsarBattery.exe"),
             SelfInstallService.GetInstalledExecutablePath());
         Assert.Equal(renamedSource, SelfInstallService.ValidateCleanupSourceExePath(renamedSource, InstalledExecutable, InstallDirectory));
-        Assert.Null(SelfInstallService.ValidateCleanupSourceExePath(renamedSource, renamedInstallation, InstallDirectory));
+        Assert.Null(SelfInstallService.ValidateCleanupSourceExePath(renamedSource, RenamedInstallation, InstallDirectory));
     }
 
     [Fact]
@@ -105,6 +106,49 @@ public sealed class SelfInstallServiceTests : IDisposable
         Assert.True(File.Exists(SourceExecutable));
     }
 
+    [Theory]
+    [InlineData(new byte[] { 1, 2, 3, 4 }, false)]
+    // Another download took the name while the cleanup waited for the old process.
+    [InlineData(new byte[] { 4, 3, 2, 1 }, true)]
+    public async Task CleanupChecksTheDownloadAgainAfterWaitingForIt(byte[] contentsAfterTheWait, bool survives)
+    {
+        File.WriteAllBytes(SourceExecutable, [1, 2, 3, 4]);
+        var time = File.GetLastWriteTimeUtc(SourceExecutable);
+        File.WriteAllBytes(InstalledExecutable, [1, 2, 3, 4]);
+        Task cleanup;
+        using (File.Open(SourceExecutable, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            cleanup = SelfInstallService.DeleteWhenUnlockedAsync(SourceExecutable, InstalledExecutable, InstallDirectory);
+            Assert.False(cleanup.IsCompleted);
+            File.WriteAllBytes(SourceExecutable, contentsAfterTheWait);
+            File.SetLastWriteTimeUtc(SourceExecutable, time);
+        }
+
+        await cleanup.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(survives, File.Exists(SourceExecutable));
+    }
+
+    [Fact]
+    public async Task CleanupReadsTheDownloadOnlyAfterTheOldProcessHasEnded()
+    {
+        var download = Path.Combine(_directory, "download", $"pb-test-{Guid.NewGuid():N}.exe");
+        using var running = StartHarmlessProcess(download);
+        File.Copy(download, InstalledExecutable);
+        Task cleanup;
+        // Nobody can read this file now, so a comparison would end the cleanup without deleting anything.
+        using (File.Open(InstalledExecutable, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            cleanup = SelfInstallService.DeleteWhenUnlockedAsync(download, InstalledExecutable, InstallDirectory);
+            Assert.False(cleanup.IsCompleted);
+        }
+
+        running.StandardInput.Close();
+        await cleanup.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.False(File.Exists(download));
+    }
+
     [Fact]
     public void ReplacesTheFileOfARunningCopyAndEndsOnlyThatCopy()
     {
@@ -122,18 +166,214 @@ public sealed class SelfInstallServiceTests : IDisposable
         Assert.False(running.HasExited);
         Assert.Empty(Directory.EnumerateFiles(InstallDirectory, "*.tmp"));
 
-        SelfInstallService.DeleteRetiredExecutables(InstallDirectory);
+        SelfInstallService.DeleteRetiredExecutables(installed);
         Assert.Equal(2, Directory.GetFiles(InstallDirectory).Length);
 
         SelfInstallService.EndProcesses(outdated);
         Assert.True(running.WaitForExit(5000));
         Assert.False(sameNameElsewhere.HasExited);
 
-        SelfInstallService.DeleteRetiredExecutables(InstallDirectory);
+        SelfInstallService.DeleteRetiredExecutables(installed);
         Assert.Equal(installed, Assert.Single(Directory.GetFiles(InstallDirectory)));
 
         sameNameElsewhere.StandardInput.Close();
         Assert.True(sameNameElsewhere.WaitForExit(5000));
+    }
+
+    [Fact]
+    public void FindsAndRetiresOutdatedCopiesUnderAnyNameOnlyWithProof()
+    {
+        var name = $"pb-test-{Guid.NewGuid():N}";
+        var startupPath = VersionedExecutable.Create(Path.Combine(InstallDirectory, $"any {name}.exe"), "PulsarBattery", "0.5.4");
+        using var registered = Start(startupPath);
+        using var renamed = Start(VersionedExecutable.Create(Path.Combine(_directory, "download", $"{name} (1).exe"), "PulsarBattery", "0.5.3"));
+        using var newer = Start(VersionedExecutable.Create(Path.Combine(_directory, "download", $"{name} (2).exe"), "PulsarBattery", "0.6.0"));
+        using var foreign = Start(VersionedExecutable.Create(Path.Combine(_directory, "download", $"{name} (3).exe"), "Something else", "0.5.3"));
+        Process[] all = [registered, renamed, newer, foreign];
+        try
+        {
+            Assert.Empty(SelfInstallService.FindOutdatedCopies(name, startupPath, new Version(0, 0, 0)));
+            Assert.Equal(renamed.Id, Assert.Single(SelfInstallService.FindOutdatedCopies(name, startupPath: null, new Version(0, 6, 0))).Id);
+            var outdated = SelfInstallService.FindOutdatedCopies(name, startupPath, new Version(0, 6, 0));
+            Assert.Equal(new[] { registered.Id, renamed.Id }.Order(), outdated.Select(process => process.Id).Order());
+
+            SelfInstallService.EndProcesses(outdated);
+
+            Assert.True(registered.WaitForExit(5000));
+            Assert.True(renamed.WaitForExit(5000));
+            Assert.False(newer.HasExited);
+            Assert.False(foreign.HasExited);
+            SelfInstallService.RetireRenamedInstallation(startupPath, InstalledExecutable);
+            Assert.False(File.Exists(startupPath));
+        }
+        finally
+        {
+            foreach (var process in all.Where(process => !process.HasExited))
+            {
+                process.StandardInput.Close();
+                process.WaitForExit(5000);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("PulsarBattery", "0.5.4", true)]
+    [InlineData("PulsarBattery", "0.6.0", false)]
+    [InlineData("Something else", "0.5.4", false)]
+    public void RecognizesARenamedInstallationByItsVersionResource(string product, string version, bool expected)
+    {
+        VersionedExecutable.Create(RenamedInstallation, product, version);
+
+        Assert.Equal(expected, SelfInstallService.IsRenamedInstallation(RenamedInstallation, InstalledExecutable));
+        Assert.Equal(expected, SelfInstallService.IsUpdate(RenamedInstallation, InstalledExecutable, new Version(0, 7, 0, 0)));
+    }
+
+    [Fact]
+    public void OnlyAFileDirectlyInTheInstallFolderIsARenamedInstallation()
+    {
+        var nested = Directory.CreateDirectory(Path.Combine(InstallDirectory, "backup")).FullName;
+        string[] others =
+        [
+            VersionedExecutable.Create(SourceExecutable, "PulsarBattery", "0.5.4"),
+            VersionedExecutable.Create(Path.Combine(nested, "PulsarBattery (1).exe"), "PulsarBattery", "0.5.4"),
+            VersionedExecutable.Create(InstalledExecutable, "PulsarBattery", "0.5.4"),
+            RenamedInstallation,
+            "PulsarBattery (1).exe",
+            Path.GetPathRoot(InstallDirectory)!,
+        ];
+
+        Assert.All(others, path => Assert.False(SelfInstallService.IsRenamedInstallation(path, InstalledExecutable)));
+        Assert.False(SelfInstallService.IsRenamedInstallation(null, InstalledExecutable));
+    }
+
+    [Theory]
+    [InlineData("0.6.0", "0.6.0.0", false, false)]
+    [InlineData("0.6.0", "0.7.0.0", true, false)]
+    [InlineData("0.7.0", "0.6.0.0", false, true)]
+    [InlineData("0.10.0", "0.9.0.0", false, true)]
+    [InlineData("0.6.0", "0.0.0.0", false, true)]
+    [InlineData("0.0.0", "0.0.0.0", false, false)]
+    [InlineData("0.0.0", "0.6.0.0", true, false)]
+    public void OnlyTheSameOrANewerVersionReplacesTheInstalledOne(string installed, string own, bool isUpdate, bool isDowngrade)
+    {
+        VersionedExecutable.Create(InstalledExecutable, "Pulsar Battery", installed);
+
+        Assert.Equal(isUpdate, SelfInstallService.IsUpdate(InstalledExecutable, InstalledExecutable, new Version(own)));
+        // Also without a startup entry: the installed version is there, Windows just does not start it.
+        Assert.False(SelfInstallService.IsUpdate(null, InstalledExecutable, new Version(own)));
+        var reason = SelfInstallService.DescribeDowngrade(null, InstalledExecutable, new Version(own));
+        Assert.Equal(isDowngrade, reason is not null);
+        Assert.Equal(reason, SelfInstallService.DescribeDowngrade(null, InstalledExecutable, new Version(own), includeBlocked: false));
+        if (isDowngrade)
+        {
+            Assert.StartsWith($"Version {installed} is installed, and this copy is the older version {new Version(own).ToString(3)}.", reason);
+            // The user has to find the file in a hidden folder.
+            Assert.EndsWith(InstalledExecutable, reason);
+        }
+    }
+
+    [Fact]
+    public void TheNewestInstalledVersionDecidesNextToARenamedOne()
+    {
+        VersionedExecutable.Create(RenamedInstallation, "PulsarBattery", "0.5.4");
+        Assert.EndsWith(RenamedInstallation, SelfInstallService.DescribeDowngrade(RenamedInstallation, InstalledExecutable, new Version(0, 0, 0)));
+
+        VersionedExecutable.Create(InstalledExecutable, "Pulsar Battery", "0.8.0");
+
+        Assert.False(SelfInstallService.IsUpdate(RenamedInstallation, InstalledExecutable, new Version(0, 7, 0)));
+        var reason = SelfInstallService.DescribeDowngrade(RenamedInstallation, InstalledExecutable, new Version(0, 7, 0));
+        Assert.Contains("0.8.0", reason);
+        Assert.EndsWith(InstalledExecutable, reason);
+        Assert.True(SelfInstallService.IsUpdate(RenamedInstallation, InstalledExecutable, new Version(0, 9, 0)));
+    }
+
+    [Fact]
+    public void UpdateIsOfferedAgainWhileWindowsStillStartsTheOldFile()
+    {
+        // An attempt that failed after the copy leaves the new file behind and restores the startup entry.
+        VersionedExecutable.Create(RenamedInstallation, "PulsarBattery", "0.5.4");
+        VersionedExecutable.Create(InstalledExecutable, "Pulsar Battery", "0.6.0");
+        var own = new Version(0, 6, 0, 0);
+
+        Assert.True(SelfInstallService.IsUpdate(RenamedInstallation, InstalledExecutable, own));
+        Assert.Null(SelfInstallService.DescribeDowngrade(RenamedInstallation, InstalledExecutable, own));
+        Assert.False(SelfInstallService.IsUpdate(InstalledExecutable, InstalledExecutable, own));
+    }
+
+    [Fact]
+    public void MissingInstallationIsNeitherUpdatedNorProtected()
+    {
+        Assert.False(SelfInstallService.IsUpdate(InstalledExecutable, InstalledExecutable, new Version(0, 6, 0)));
+        Assert.False(SelfInstallService.IsUpdate(RenamedInstallation, InstalledExecutable, new Version(0, 6, 0)));
+        Assert.Null(SelfInstallService.DescribeDowngrade(RenamedInstallation, InstalledExecutable, new Version(0, 0, 0)));
+    }
+
+    [Theory]
+    [InlineData(false, FileAccess.Read, FileShare.None)]
+    [InlineData(false, FileAccess.Write, FileShare.ReadWrite)]
+    [InlineData(true, FileAccess.Read, FileShare.None)]
+    public void AFileInUseIsNotReplacedBecauseItsVersionIsUnknown(bool isRenamed, FileAccess access, FileShare share)
+    {
+        var path = VersionedExecutable.Create(isRenamed ? RenamedInstallation : InstalledExecutable, "PulsarBattery", "0.5.4");
+        var own = new Version(0, 6, 0);
+        Assert.Null(SelfInstallService.DescribeDowngrade(path, InstalledExecutable, own));
+
+        using (File.Open(path, FileMode.Open, access, share))
+        {
+            AssertBlocked(path, own);
+        }
+
+        Assert.True(SelfInstallService.IsUpdate(path, InstalledExecutable, own));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileWithoutReadPermissionIsNotReplacedBecauseItsVersionIsUnknown(bool isRenamed)
+    {
+        var path = VersionedExecutable.Create(isRenamed ? RenamedInstallation : InstalledExecutable, "PulsarBattery", "0.5.4");
+        SettingsStoreTests.SetReadPermission(path, AccessControlType.Deny);
+
+        AssertBlocked(path, new Version(0, 6, 0));
+    }
+
+    private void AssertBlocked(string path, Version own)
+    {
+        var reason = SelfInstallService.DescribeDowngrade(path, InstalledExecutable, own);
+        Assert.StartsWith("Windows blocked access", reason);
+        Assert.EndsWith(path, reason);
+        // The settings page would show the reason below the title "A newer version is installed".
+        Assert.Null(SelfInstallService.DescribeDowngrade(path, InstalledExecutable, own, includeBlocked: false));
+        Assert.False(SelfInstallService.IsUpdate(path, InstalledExecutable, own));
+    }
+
+    [Fact]
+    public void ADamagedInstallationCanBeRepaired()
+    {
+        File.WriteAllBytes(InstalledExecutable, [1, 2, 3]);
+
+        Assert.Null(SelfInstallService.DescribeDowngrade(InstalledExecutable, InstalledExecutable, new Version(0, 6, 0)));
+        Assert.True(SelfInstallService.IsUpdate(InstalledExecutable, InstalledExecutable, new Version(0, 6, 0)));
+    }
+
+    [Fact]
+    public void RenamedInstallationIsGoneAfterTheNextStart()
+    {
+        var foreign = VersionedExecutable.Create(Path.Combine(InstallDirectory, "Utility.exe"), "Something else", "0.5.4");
+        var download = VersionedExecutable.Create(SourceExecutable, "PulsarBattery", "0.5.4");
+        VersionedExecutable.Create(RenamedInstallation, "PulsarBattery", "0.5.4");
+        File.WriteAllBytes(InstalledExecutable, [1]);
+
+        foreach (var startupPath in new[] { foreign, download, InstalledExecutable, null, RenamedInstallation })
+        {
+            Assert.True(File.Exists(RenamedInstallation));
+            SelfInstallService.RetireRenamedInstallation(startupPath, InstalledExecutable);
+        }
+
+        SelfInstallService.DeleteRetiredExecutables(InstalledExecutable);
+
+        Assert.Equal(["PulsarBattery.exe", "Utility.exe"], Directory.GetFiles(InstallDirectory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(download));
     }
 
     [Theory]
@@ -154,14 +394,30 @@ public sealed class SelfInstallServiceTests : IDisposable
     [Fact]
     public void RetiredExecutableCleanupKeepsEverythingElse()
     {
-        File.WriteAllBytes(InstalledExecutable, [1]);
-        File.WriteAllBytes(InstalledExecutable + ".0123.old", [2]);
-        File.WriteAllBytes(Path.Combine(InstallDirectory, "notes.old"), [3]);
+        var id = Guid.NewGuid().ToString("N");
+        string[] others =
+        [
+            "PulsarBattery (1).exe." + id + ".old",
+            "PulsarBattery.exe",
+            "PulsarBattery.exe." + id + ".old.old",
+            "PulsarBattery.exe." + id + ".tmp",
+            "PulsarBattery.exe." + id[1..] + ".old",
+            "PulsarBattery.exe. " + id + " .old",
+            "PulsarBattery.exe." + id[1..] + "g.old",
+            "PulsarBattery.exe.old",
+            "PulsarBattery.exe.preupdate.old",
+            "Utility.exe." + id + ".old",
+            "notes.old",
+        ];
+        foreach (var name in others.Append($"PulsarBattery.exe.{id}.old"))
+        {
+            File.WriteAllBytes(Path.Combine(InstallDirectory, name), [1]);
+        }
 
-        SelfInstallService.DeleteRetiredExecutables(InstallDirectory);
-        SelfInstallService.DeleteRetiredExecutables(Path.Combine(_directory, "missing"));
+        SelfInstallService.DeleteRetiredExecutables(InstalledExecutable);
+        SelfInstallService.DeleteRetiredExecutables(Path.Combine(_directory, "missing", "PulsarBattery.exe"));
 
-        Assert.Equal(["PulsarBattery.exe", "notes.old"], Directory.GetFiles(InstallDirectory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(others.Order(StringComparer.Ordinal), Directory.GetFiles(InstallDirectory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -216,13 +472,15 @@ public sealed class SelfInstallServiceTests : IDisposable
     private static Process StartHarmlessProcess(string path)
     {
         File.Copy(Path.Combine(Environment.SystemDirectory, "sort.exe"), path);
-        return Process.Start(new ProcessStartInfo(path)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-        })!;
+        return Start(path);
     }
+
+    private static Process Start(string path) => Process.Start(new ProcessStartInfo(path)
+    {
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardInput = true,
+    })!;
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 }

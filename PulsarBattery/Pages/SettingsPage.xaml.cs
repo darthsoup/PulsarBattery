@@ -650,6 +650,12 @@ public sealed partial class SettingsPage : Page
 
         if (isWanted && !SelfInstallService.IsRunningFromInstallDirectory())
         {
+            if (SelfInstallService.DescribeDowngrade() is { } downgrade)
+            {
+                ShowMessage(StartupInfoBar, InfoBarSeverity.Warning, Loc.T("A newer version is installed"), downgrade);
+                return;
+            }
+
             if (!await ConfirmInstallationAsync() || !IsLoaded || !ReferenceEquals(ViewModel, viewModel))
             {
                 return;
@@ -688,10 +694,10 @@ public sealed partial class SettingsPage : Page
     {
         var source = SelfInstallService.GetCurrentExecutablePath() ?? "PulsarBattery.exe";
         var target = SelfInstallService.GetInstalledExecutablePath();
-        var current = StartupRegistrationService.TryGetRegistrationState(out var startup) && startup.IsEnabled
-            ? startup.ExecutablePath ?? Loc.T("Unknown")
-            : null;
-        var isUpdate = ArePathsEqual(current, target);
+        // Whoever deletes the installed version to go back to an older one leaves its startup entry behind.
+        var current = StartupRegistrationService.TryGetRegistrationState(out var startup) && startup.IsEnabled &&
+            File.Exists(startup.ExecutablePath) ? startup.ExecutablePath : null;
+        var isUpdate = SelfInstallService.IsInstalledCopy(current);
 
         var (title, message, action) = current is null
             ? (Loc.T("Install Pulsar Battery?"),
@@ -736,23 +742,6 @@ public sealed partial class SettingsPage : Page
         fact.Children.Add(new TextBlock { Text = label, Style = (Style)Application.Current.Resources["DetailLabelStyle"] });
         fact.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         return fact;
-    }
-
-    private static bool ArePathsEqual(string? left, string? right)
-    {
-        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
-        {
-            return false;
-        }
-
-        try
-        {
-            return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-        }
     }
 
     private void ApplyStartWithWindowsToggleState(bool value)

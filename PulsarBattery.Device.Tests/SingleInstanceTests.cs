@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using PulsarBattery.Services;
 
 namespace PulsarBattery.Device.Tests;
@@ -8,6 +9,9 @@ public sealed class SingleInstanceTests : IDisposable
     private static readonly Version Current = new(1, 5, 0);
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(100);
+
+    // Long enough for an answer on a busy machine, short enough to wait it out.
+    private static readonly TimeSpan Medium = TimeSpan.FromSeconds(1);
 
     // A random folder name, so no test ever meets another one or a real copy of the app.
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "PulsarBatteryInstanceTests-" + Guid.NewGuid().ToString("N"));
@@ -163,6 +167,84 @@ public sealed class SingleInstanceTests : IDisposable
         Assert.Equal(2, shows);
     }
 
+    [Fact]
+    public void CopyStartedNextToAHungOnePublishesItsVersionOnlyAsItsHeir()
+    {
+        var hung = Run(Current, listens: false);
+        RunningCopy local = null!;
+        local = Run(new Version(0, 0, 0), timeout: Short, show: () => local.ConfirmUnlessEnded(), exit: () => local.End());
+        Assert.True(local.Claimed);
+        Assert.False(Run(Older, LaunchKind.Background).Claimed);
+
+        hung.End();
+        // Answered only after the takeover, because the end of the hung copy was signaled first.
+        Assert.False(Run(new Version(0, 0, 0)).Claimed);
+
+        Assert.True(Run(Older, timeout: Medium).Claimed);
+        Assert.True(local.HasEnded);
+    }
+
+    [Fact]
+    public void HeirOfAHungCopyKeepsTheClaimWhileItExits()
+    {
+        var exits = 0;
+        var hung = Run(Older, listens: false);
+        RunningCopy heir = null!;
+        // Its process still saves when the update gives up waiting.
+        heir = Run(Current, timeout: Short, show: () => heir.Instance.ConfirmShown(), exit: () => Interlocked.Increment(ref exits));
+        hung.End();
+        // Answered only after the takeover, because the end of the hung copy was signaled first.
+        Assert.False(Run(Current).Claimed);
+
+        var update = Run(new Version(1, 6, 0), timeout: Medium);
+        Assert.Equal(1, exits);
+        update.End();
+
+        // Had the update owned the mutex, its end would have left it to this start.
+        Assert.False(Run(Current, LaunchKind.Background).Claimed);
+    }
+
+    [Theory]
+    [InlineData("1.4.9", false)]
+    [InlineData("1.6.0", true)]
+    public void CopyNextToAHungOneExitsOnlyForANewerOne(string version, bool replaces)
+    {
+        var hung = Run(new Version(1, 0, 0), listens: false);
+        RunningCopy second = null!;
+        second = Run(Current, timeout: Short, show: () => second.ConfirmUnlessEnded(), exit: () => second.End());
+
+        Assert.Equal(replaces, Run(new Version(version), timeout: Medium).Claimed);
+
+        Assert.Equal(replaces, second.HasEnded);
+        Assert.False(hung.HasEnded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    // The listener of a process still takes requests while its window hangs.
+    [InlineData(true)]
+    public void LaterStartsMeetTheHealthyCopyNextToAnOlderHungOneAtOnce(bool hungCopyListens)
+    {
+        var shows = 0;
+        var hung = Run(Older, listens: hungCopyListens);
+        RunningCopy second = null!;
+        second = Run(Current, timeout: Medium, show: () =>
+        {
+            Interlocked.Increment(ref shows);
+            second.Instance.ConfirmShown();
+        });
+        Assert.True(second.Claimed);
+        var start = Stopwatch.GetTimestamp();
+
+        Assert.False(Run(Current, LaunchKind.Background).Claimed);
+        Assert.Equal(0, shows);
+        Assert.False(Run(Current).Claimed);
+        Assert.Equal(1, shows);
+
+        Assert.True(Stopwatch.GetElapsedTime(start) < Patience / 2);
+        Assert.False(hung.HasEnded);
+    }
+
     private RunningCopy Run(
         Version version, LaunchKind launch = LaunchKind.Open, Action? show = null, Action? exit = null,
         bool listens = true, TimeSpan? timeout = null)
@@ -208,6 +290,15 @@ public sealed class SingleInstanceTests : IDisposable
             }) { IsBackground = true };
             _thread.Start();
             Assert.True(started.Wait(Patience * 2));
+        }
+
+        /// <summary>The listener belongs to the process, which here outlives the copy.</summary>
+        public void ConfirmUnlessEnded()
+        {
+            if (!HasEnded)
+            {
+                Instance.ConfirmShown();
+            }
         }
 
         public void End()

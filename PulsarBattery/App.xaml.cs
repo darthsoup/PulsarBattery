@@ -4,7 +4,6 @@ using PulsarBattery.Services;
 using PulsarBattery.Tools;
 using System;
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
@@ -311,13 +310,8 @@ public partial class App : Application
 
         _ = Task.Run(async () =>
         {
-            SelfInstallService.DeleteRetiredExecutables(SelfInstallService.GetInstallDirectory());
-            var sourceExeToDelete = SelfInstallService.TryGetCleanupSourceExePath(Environment.GetCommandLineArgs());
-            if (!string.IsNullOrWhiteSpace(sourceExeToDelete))
-            {
-                await DeleteWhenUnlockedAsync(sourceExeToDelete);
-            }
-
+            SelfInstallService.DeleteRetiredExecutables(SelfInstallService.GetInstalledExecutablePath());
+            await SelfInstallService.DeleteCleanupSourceAsync(Environment.GetCommandLineArgs());
             await Task.Delay(LateStartupDelay);
             SelfInstallService.EndOutdatedCopies();
         });
@@ -336,23 +330,6 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log.Error(nameof(App), ex);
-        }
-    }
-
-    /// <summary>The process that started this one can still run from the file.</summary>
-    private static async Task DeleteWhenUnlockedAsync(string path)
-    {
-        for (var attempt = 0; attempt < 60; attempt++)
-        {
-            try
-            {
-                File.Delete(path);
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                await Task.Delay(500).ConfigureAwait(false);
-            }
         }
     }
 }
