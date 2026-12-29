@@ -308,6 +308,51 @@ public sealed class AlarmSoundPlayerTests
         Assert.False(player.IsPlaying);
     }
 
+    [Fact]
+    public async Task AnAlarmIsOnlyHeardOnceAnOutputConfirmsIt()
+    {
+        var enumeration = new PendingEnumeration();
+        var headset = new FakePlayback();
+        var speakers = new FakePlayback();
+        using var player = new AlarmSoundPlayer(enumeration.Start, _ => new FakePlayback());
+        Assert.Equal(AlarmProgress.None, player.Progress);
+
+        player.Play(Sound, allOutputs: true);
+        Assert.Equal(AlarmProgress.Starting, player.Progress);
+        enumeration.Result.SetResult([Output("headset", headset), Output("speakers", speakers)]);
+        await player.PendingStart.WaitAsync(TestTimeout);
+        Assert.Equal(AlarmProgress.Starting, player.Progress);
+
+        speakers.IsSounding = true;
+        Assert.Equal(AlarmProgress.Heard, player.Progress);
+        speakers.Complete();
+        headset.Fail();
+        Assert.Equal(AlarmProgress.Heard, player.Progress);
+
+        player.Stop();
+        Assert.Equal(AlarmProgress.None, player.Progress);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAlarmThatNoOutputPlaysHasFailed(bool failsAfterItStarted)
+    {
+        var enumeration = new PendingEnumeration();
+        var defaultPlayback = new FakePlayback { ThrowOnPlay = !failsAfterItStarted };
+        using var player = new AlarmSoundPlayer(enumeration.Start, _ => defaultPlayback);
+        player.Play(Sound, allOutputs: true);
+        enumeration.Result.SetException(new InvalidOperationException("Enumeration failed."));
+        await player.PendingStart.WaitAsync(TestTimeout);
+        if (failsAfterItStarted)
+        {
+            defaultPlayback.IsSounding = true;
+            defaultPlayback.Fail();
+        }
+
+        Assert.Equal(AlarmProgress.Failed, player.Progress);
+    }
+
     private static AlarmSoundPlayer DefaultPlayer(
         List<(Uri Uri, FakePlayback Playback)> playbacks, Func<Uri, bool>? throwsOnPlay = null)
         => new(() => throw new InvalidOperationException("Default playback must not enumerate devices."), uri =>

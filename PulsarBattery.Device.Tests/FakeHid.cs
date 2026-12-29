@@ -130,6 +130,9 @@ internal sealed class FakeLegacyMouse : FakeMouse
     /// <summary>False: the receiver still answers for itself, but nothing reaches the mouse.</summary>
     public bool Online { get; set; } = true;
 
+    /// <summary>False: the receiver does not answer the question whether it reaches the mouse.</summary>
+    public bool TellsOnline { get; init; } = true;
+
     /// <summary>Nothing answers at all, not even a receiver.</summary>
     public bool Silent { get; set; }
 
@@ -163,7 +166,8 @@ internal sealed class FakeLegacyMouse : FakeMouse
         Requests++;
 
         // The X2 V1 warmup packet is one byte short on purpose and gets no answer.
-        if (Silent || packet.Length < 17 || (packet[1] == Legacy17Protocol.CmdInfo ? !Identifies : OnlyIdentifies))
+        if (Silent || packet.Length < 17 || (packet[1] == Legacy17Protocol.CmdInfo ? !Identifies : OnlyIdentifies)
+            || (packet[1] == Legacy17Protocol.CmdOnline && !TellsOnline))
         {
             return;
         }

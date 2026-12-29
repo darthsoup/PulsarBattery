@@ -6,6 +6,7 @@ internal sealed class FakePlayback : IAlarmPlayback
 {
     public event EventHandler? Completed;
     public event EventHandler? Failed;
+    public bool IsSounding { get; set; }
     public bool ThrowOnPlay { get; init; }
     public bool ThrowOnDispose { get; init; }
     public int PlayCount { get; private set; }

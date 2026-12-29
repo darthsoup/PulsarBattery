@@ -23,6 +23,9 @@ internal sealed class LowBatteryNotifier
     private readonly Action _openWindow;
     private LowBatteryToast? _soundingToast;
     private bool _wasWarningLost;
+    private BatteryMonitor.Mouse? _warnedMouse;
+    private bool _isTest;
+    private bool _isTestToastShown;
 
     /// <param name="showToast">Returns false when the user cannot see the toast.</param>
     public LowBatteryNotifier(
@@ -54,8 +57,14 @@ internal sealed class LowBatteryNotifier
         get { lock (_gate) return _wasWarningLost; }
     }
 
+    /// <summary>What has reached the user from the last test; stopping it or a real warning ends its alarm.</summary>
+    public (bool IsToastShown, AlarmProgress Alarm) TestResult
+    {
+        get { lock (_gate) return (_isTestToastShown, _isTest ? _alarm.Progress : AlarmProgress.None); }
+    }
+
     /// <summary>Returns whether the toast or the sound reached the user.</summary>
-    public bool Notify(int percentage, int threshold, string? model, bool isTest)
+    public bool Notify(int percentage, int threshold, BatteryMonitor.Mouse? mouse, bool isTest)
     {
         lock (_gate)
         {
@@ -64,16 +73,23 @@ internal sealed class LowBatteryNotifier
             // The alarm does not depend on the toast, which Windows can hide while the session is locked.
             var isSounding = settings.EnableBeeps && StartAlarm(settings);
             var isReminder = percentage >= settings.AlertThresholdUnlockedPercent;
-            var toast = (isTest ? CreateTest(threshold) : CreateWarning(percentage, model, isReminder)) with
+            var toast = (isTest ? CreateTest(threshold) : CreateWarning(percentage, mouse?.Model, isReminder)) with
             {
                 IsMuted = isSounding || !settings.EnableBeeps,
                 HasStopButton = isSounding,
             };
             _soundingToast = isSounding ? toast : null;
-            var isNoticed = _showToast(toast) || isSounding;
-            if (!isTest)
+            var isToastShown = _showToast(toast);
+            var isNoticed = isToastShown || isSounding;
+            _isTest = isTest;
+            if (isTest)
+            {
+                _isTestToastShown = isToastShown;
+            }
+            else
             {
                 _wasWarningLost = !isNoticed;
+                _warnedMouse = mouse;
             }
 
             return isNoticed;
@@ -93,6 +109,20 @@ internal sealed class LowBatteryNotifier
     {
         StopAlarm();
         _withdrawToasts();
+    }
+
+    /// <summary>Withdraws the warning only if it is about this mouse.</summary>
+    public void Clear(BatteryMonitor.Mouse mouse)
+    {
+        lock (_gate)
+        {
+            if (_warnedMouse != mouse)
+            {
+                return;
+            }
+        }
+
+        Clear();
     }
 
     public void OnToastInvoked(string argument)
@@ -115,7 +145,12 @@ internal sealed class LowBatteryNotifier
             }
 
             _soundingToast = null;
-            if (!_showToast(toast with { IsMuted = false, HasStopButton = false }) && !toast.IsTest)
+            var isToastShown = _showToast(toast with { IsMuted = false, HasStopButton = false });
+            if (toast.IsTest)
+            {
+                _isTestToastShown |= isToastShown;
+            }
+            else if (!isToastShown)
             {
                 _wasWarningLost = true;
             }

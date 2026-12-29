@@ -2,6 +2,7 @@ using Microsoft.Win32;
 using PulsarBattery.Device;
 using PulsarBattery.Tools;
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,14 +40,21 @@ public sealed class BatteryMonitor : IDisposable
     private bool _lockCheckPending;
     private long _sessionVersion;
     private long? _lockedTimestamp;
-    private Warning? _lastWarning;
     private bool _lastCheckMissed;
 
-    private readonly record struct Warning(long Timestamp, string Model, int Percentage, int Threshold, bool IsWithdrawn = false);
+    // Every mouse has its own cooldown, but they share one toast and one alarm, which show the last warning.
+    private readonly Dictionary<Mouse, Warning> _warnings = [];
+    private (Mouse Mouse, int Threshold)? _shownWarning;
+
+    /// <summary>Several editions share a model name, so the name alone does not tell two mice apart.</summary>
+    internal readonly record struct Mouse(string Model, int? ProtocolModelId);
+
+    private readonly record struct Warning(long Timestamp, int Percentage, int Threshold, bool IsWithdrawn = false);
 
     public BatteryMonitor()
         : this(CreateBatteryReader(), () => AppSettingsService.Current,
-            (status, threshold) => NotificationHelper.NotifyLowBattery(status.Percentage, threshold, status.Model),
+            (status, threshold) => NotificationHelper.NotifyLowBattery(
+                status.Percentage, threshold, new Mouse(status.Model, status.ProtocolModelId)),
             NotificationHelper.StopLowBatterySound, NotificationHelper.ClearLowBattery,
             () => NotificationHelper.IsWarningSounding, () => NotificationHelper.WasWarningLost,
             ReadSessionLockState, observeSessionEvents: true)
@@ -355,35 +363,50 @@ public sealed class BatteryMonitor : IDisposable
 
     private void HandleBatteryLevel(PulsarBatteryReader.BatteryStatus status, int threshold, bool canWarn, AppSettings settings)
     {
-        // Another mouse on the cable answers while the warned one sleeps, and says nothing about its battery.
-        if (_lastWarning is { } warned && warned.Model != status.Model && status.Connection == ConnectionKind.Wired)
+        var mouse = new Mouse(status.Model, status.ProtocolModelId);
+        if (_shownWarning is { } lost && _wasWarningLost())
         {
-            return;
+            _warnings.Remove(lost.Mouse);
         }
 
-        if (_lastWarning is { } last)
+        // Leaving the lower threshold behind withdraws its toast, but must not bring a lock reminder early.
+        var highestThreshold = Math.Max(settings.AlertThresholdUnlockedPercent, settings.AlertThresholdLockedPercent);
+        if (HasRecovered(status, highestThreshold))
         {
-            // Leaving the lower threshold behind withdraws its toast, but must not bring a lock reminder early.
-            var endsCooldown = HasRecovered(
-                status, Math.Max(settings.AlertThresholdUnlockedPercent, settings.AlertThresholdLockedPercent));
-            if (!last.IsWithdrawn && (endsCooldown || HasRecovered(status, last.Threshold)))
-            {
-                last = last with { IsWithdrawn = true };
-                _clearLowBattery();
-            }
+            _warnings.Remove(mouse);
+        }
+        else if (_warnings.TryGetValue(mouse, out var last) && HasRecovered(status, last.Threshold))
+        {
+            _warnings[mouse] = last with { IsWithdrawn = true };
+        }
 
-            _lastWarning = endsCooldown ? null : last;
+        // Another mouse on the cable answers while the warned one sleeps, and says nothing about its battery.
+        var isUnrelated = status.Connection == ConnectionKind.Wired && _shownWarning is { } other && other.Mouse != mouse;
+        if (!isUnrelated && _shownWarning is { } shown && HasRecovered(status, Math.Min(shown.Threshold, highestThreshold)))
+        {
+            _shownWarning = null;
+            _clearLowBattery();
         }
 
         if (status.IsCharging || status.Percentage >= threshold)
         {
-            StopSoundingWarning();
+            if (!isUnrelated)
+            {
+                StopSoundingWarning();
+            }
+
             return;
         }
 
-        if (canWarn && !IsCoolingDown(status.Percentage, settings) && _notifyLowBattery(status, threshold))
+        if (!canWarn || IsCoolingDown(mouse, status.Percentage, settings))
         {
-            _lastWarning = new Warning(_timeProvider.GetTimestamp(), status.Model, status.Percentage, threshold);
+            return;
+        }
+
+        _shownWarning = (mouse, threshold);
+        if (_notifyLowBattery(status, threshold))
+        {
+            RememberWarning(mouse, new Warning(_timeProvider.GetTimestamp(), status.Percentage, threshold), settings);
             Log.Info(nameof(BatteryMonitor), "Low-battery notification submitted.");
         }
     }
@@ -392,9 +415,9 @@ public sealed class BatteryMonitor : IDisposable
     private static bool HasRecovered(PulsarBatteryReader.BatteryStatus status, int threshold) =>
         status.IsCharging || status.Percentage >= Math.Min(100, threshold + RecoveryMarginPercent);
 
-    private bool IsCoolingDown(int percentage, AppSettings settings)
+    private bool IsCoolingDown(Mouse mouse, int percentage, AppSettings settings)
     {
-        if (_lastWarning is not { } last || _wasWarningLost())
+        if (!_warnings.TryGetValue(mouse, out var last))
         {
             return false;
         }
@@ -406,11 +429,26 @@ public sealed class BatteryMonitor : IDisposable
             return false;
         }
 
-        var cooldown = TimeSpan.FromMinutes(double.IsFinite(settings.AlertCooldownMinutes)
+        return _timeProvider.GetElapsedTime(last.Timestamp) < GetCooldown(settings);
+    }
+
+    private void RememberWarning(Mouse mouse, Warning warning, AppSettings settings)
+    {
+        foreach (var (other, earlier) in _warnings)
+        {
+            if (_timeProvider.GetElapsedTime(earlier.Timestamp) >= GetCooldown(settings))
+            {
+                _warnings.Remove(other);
+            }
+        }
+
+        _warnings[mouse] = warning;
+    }
+
+    private static TimeSpan GetCooldown(AppSettings settings) =>
+        TimeSpan.FromMinutes(double.IsFinite(settings.AlertCooldownMinutes)
             ? Math.Clamp(settings.AlertCooldownMinutes, 0, 24 * 60)
             : 20);
-        return _timeProvider.GetElapsedTime(last.Timestamp) < cooldown;
-    }
 
     private void StopSoundingWarning()
     {

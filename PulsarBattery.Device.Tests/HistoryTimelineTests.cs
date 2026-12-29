@@ -293,6 +293,24 @@ public sealed class HistoryTimelineTests : IDisposable
         Assert.Equal([new DateTime(2026, 5, 19), new DateTime(2026, 5, 18)], shown.Select(day => day.Date));
     }
 
+    [Theory]
+    // The day stays the same, or an evening moves into the next one.
+    [InlineData(8, "09:00", 20)]
+    [InlineData(23, "00:00", 21)]
+    public void AnotherTimeZoneStartsTheListOverWithItsOwnTimes(int hour, string expectedTime, int expectedDay)
+    {
+        BatteryReading[] readings = [Reading(At(2026, 5, 18, 8), 60), Reading(At(2026, 5, 20, hour), 50)];
+        var shown = new ObservableCollection<HistoryDay>(HistoryTimeline.Build(readings));
+        var changes = new List<NotifyCollectionChangedAction>();
+        shown.CollectionChanged += (_, e) => changes.Add(e.Action);
+
+        SetLocalTimeZone(TimeZoneInfo.FindSystemTimeZoneById("FLE Standard Time"));
+        HistoryTimeline.Merge(shown, HistoryTimeline.Build(readings));
+
+        Assert.Equal([NotifyCollectionChangedAction.Reset, NotifyCollectionChangedAction.Add, NotifyCollectionChangedAction.Add], changes);
+        Assert.Equal((new DateTime(2026, 5, expectedDay), expectedTime), (shown[0].Date, ((HistoryEntry)shown[0][0]).TimeText));
+    }
+
     [Fact]
     public void DaysAreNamedForScreenReaders()
     {

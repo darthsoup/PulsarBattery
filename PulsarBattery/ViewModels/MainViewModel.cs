@@ -49,6 +49,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private int _batteryPercentage;
     private bool _isCharging;
     private string _modelName;
+
+    // Null until the first reading of a run, because the history stores no protocol model id.
+    private BatteryMonitor.Mouse? _shownMouse;
     private DateTimeOffset? _lastUpdated;
     private TimeSpan? _timeRemaining;
     private ConnectionKind _connection;
@@ -143,7 +146,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             if (!IsDeviceConnected)
             {
                 return HasInitialData
-                    ? string.Format(CultureInfo.CurrentCulture, Loc.T("Last seen {0}"), DurationText.Ago(_lastUpdated ?? DateTimeOffset.Now, DateTimeOffset.Now))
+                    ? DurationText.LastSeen(_lastUpdated, DateTimeOffset.Now)
                     : string.Empty;
             }
 
@@ -184,6 +187,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public void RefreshRelativeTimes()
     {
+        // The next poll, which does the same, can be hours away.
+        TimeZoneInfo.ClearCachedData();
         OnPropertyChanged(nameof(EstimateText));
         OnPropertyChanged(nameof(UpdatedText));
     }
@@ -520,9 +525,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 return;
             }
 
-            if (status is null)
+            if (status is not { IsMouseOnline: true })
             {
-                HandleMissedRead();
+                HandleMissedRead(status);
                 return;
             }
 
@@ -554,6 +559,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         TrackSettingsIdentity(status, isReconnect);
         _missedReads = 0;
         SchedulePoll();
+        _lastUpdated = DateTimeOffset.Now;
         UpdateBatteryProperties(status);
         NoDeviceFound = false;
         HasInitialData = true;
@@ -578,13 +584,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     }
 
     /// <summary>One dropped exchange is common, so a connected mouse only counts as gone after a second miss.</summary>
-    private void HandleMissedRead()
+    /// <param name="repeated">What a receiver last heard of a mouse out of reach: no reading, but better than showing nothing.</param>
+    private void HandleMissedRead(PulsarBatteryReader.BatteryStatus? repeated = null)
     {
         _missedReads++;
         SchedulePoll();
         if (_missedReads > 1 || !IsDeviceConnected)
         {
             NoDeviceFound = true;
+        }
+
+        if (repeated is not null && _lastUpdated is null)
+        {
+            UpdateBatteryProperties(repeated);
+            HasInitialData = true;
         }
 
         HasCompletedRead = true;
@@ -618,11 +631,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void UpdateBatteryProperties(PulsarBatteryReader.BatteryStatus status)
     {
-        if (status.IsCharging && !IsCharging && status.Model == ModelName)
+        var mouse = new BatteryMonitor.Mouse(status.Model, status.ProtocolModelId);
+        if (status.IsCharging && !IsCharging && mouse == (_shownMouse ?? mouse))
         {
-            NotificationHelper.ClearLowBattery();
+            NotificationHelper.ClearLowBattery(mouse);
         }
 
+        _shownMouse = mouse;
         BatteryPercentage = status.Percentage;
         IsCharging = status.IsCharging;
         ModelName = status.Model;
@@ -634,7 +649,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         _voltageMv = status.VoltageMv;
         _signalStrength = status.SignalStrength;
         _dongleFirmwareVersion = status.DongleFirmwareVersion;
-        _lastUpdated = DateTimeOffset.Now;
 
         OnPropertyChanged(nameof(BatteryDetailText));
         OnPropertyChanged(nameof(SignalText));

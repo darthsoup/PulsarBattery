@@ -20,6 +20,7 @@ public sealed class PulsarBatteryReader
         int? SignalStrength = null,
         string? DongleFirmwareVersion = null,
         int? ProtocolModelId = null,
+        bool IsMouseOnline = true,
         DeviceTarget? Target = null);
 
     /// <summary>The mouse that answered last. Readers that share it settle on one mouse, wherever each of them looked before.</summary>
@@ -61,8 +62,17 @@ public sealed class PulsarBatteryReader
                 return null;
             }
 
-            _reportedMouse = status.Target;
-            return new BatteryStatus(status.Percentage, status.IsCharging, status.Model, status.Connection, status.ConnectionName, status.FirmwareVersion, status.LinkRateHz, status.VoltageMv, status.SignalStrength, status.DongleFirmwareVersion, status.ProtocolModelId, status.Target);
+            if (status.IsMouseOnline)
+            {
+                _reportedMouse = status.Target;
+            }
+            else if (status.Target != _reportedMouse)
+            {
+                // A repeated level counts as a missed read of the mouse on the page, so settings must not move on to this one.
+                _activeBackend = null;
+            }
+
+            return new BatteryStatus(status.Percentage, status.IsCharging, status.Model, status.Connection, status.ConnectionName, status.FirmwareVersion, status.LinkRateHz, status.VoltageMv, status.SignalStrength, status.DongleFirmwareVersion, status.ProtocolModelId, status.IsMouseOnline, status.Target);
         }
     }
 

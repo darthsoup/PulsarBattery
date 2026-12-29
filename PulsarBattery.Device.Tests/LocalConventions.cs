@@ -40,7 +40,7 @@ internal sealed class LocalConventions : IDisposable
     }
 
     // .NET has no public way to replace the local zone, and build servers run in UTC, which never changes its clock.
-    private static void SetLocalTimeZone(TimeZoneInfo zone)
+    public static void SetLocalTimeZone(TimeZoneInfo zone)
     {
         TimeZoneInfo.ClearCachedData();
         var cache = typeof(TimeZoneInfo).GetField("s_cachedData", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);

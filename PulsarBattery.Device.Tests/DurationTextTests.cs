@@ -70,6 +70,15 @@ public sealed class DurationTextTests
         Assert.Equal("yesterday at 23:05", DurationText.Ago(At(2026, 5, 20, 23, 5), now));
     }
 
+    [Fact]
+    public void ALevelWithoutAKnownTimeIsNotGivenOne()
+    {
+        var now = At(2026, 5, 21, 12);
+
+        AssertBoth("Last seen 12 min ago", "Zuletzt gesehen: vor 12 Min.", () => DurationText.LastSeen(now.AddMinutes(-12), now));
+        AssertBoth("Last known battery level", "Zuletzt bekannter Akkustand", () => DurationText.LastSeen(null, now));
+    }
+
     [Theory]
     // 23 and 25 hours long.
     [InlineData(3, 29)]

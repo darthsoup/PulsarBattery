@@ -45,7 +45,7 @@ namespace PulsarBattery.ViewModels
             await _batteryUpdateLock.WaitAsync();
             try
             {
-                if (_batteryReader.ReadBatteryStatus() is not { } status)
+                if (_batteryReader.ReadBatteryStatus() is not { IsMouseOnline: true } status)
                 {
                     IsDeviceConnected = false;
                     return;

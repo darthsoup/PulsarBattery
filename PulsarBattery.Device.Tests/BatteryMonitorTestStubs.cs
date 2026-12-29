@@ -7,7 +7,7 @@ internal static class NotificationHelper
 
     public static bool WasWarningLost => throw NotInjected();
 
-    public static bool NotifyLowBattery(int percentage, int threshold, string? model) => throw NotInjected();
+    public static bool NotifyLowBattery(int percentage, int threshold, BatteryMonitor.Mouse? mouse) => throw NotInjected();
 
     public static void StopLowBatterySound() => throw NotInjected();
 

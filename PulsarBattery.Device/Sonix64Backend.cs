@@ -17,8 +17,15 @@ public sealed class Sonix64Backend : IHidBackend
     private static readonly IReadOnlyList<DeviceValueRange> DpiRanges =
         [new DeviceValueRange(50, 26_000, 1)];
 
+    // Just below the shortest poll interval of the window, so that each of its regular polls asks again.
+    private static readonly TimeSpan SilentReceiverPause = TimeSpan.FromSeconds(50);
+
     private readonly DeviceDescriptor _descriptor;
     private readonly Func<int, IEnumerable<HidDevice>> _enumerateDevices;
+    private readonly TimeProvider _timeProvider;
+
+    // Devices that gave no answer the last time, with the timestamp of that question.
+    private readonly Dictionary<string, long> _silentSince = new(StringComparer.OrdinalIgnoreCase);
 
     // Firmware never changes while the app runs and a failed Query costs ~900ms, so read it once and
     // stop retrying after a few misses rather than paying that on every 5s poll tick.
@@ -34,10 +41,14 @@ public sealed class Sonix64Backend : IHidBackend
     {
     }
 
-    internal Sonix64Backend(DeviceDescriptor descriptor, Func<int, IEnumerable<HidDevice>> enumerateDevices)
+    internal Sonix64Backend(
+        DeviceDescriptor descriptor,
+        Func<int, IEnumerable<HidDevice>> enumerateDevices,
+        TimeProvider? timeProvider = null)
     {
         _descriptor = descriptor;
         _enumerateDevices = enumerateDevices;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public string Name => _descriptor.Model;
@@ -54,9 +65,7 @@ public sealed class Sonix64Backend : IHidBackend
 
             // Which device answered is ground truth for wired-vs-dongle. The connection register reported
             // "Dongle @ 4000Hz" throughout on a genuinely wired mouse with no dongle on the bus.
-            var connection = _descriptor.DongleProductIds.Contains(stream.Device.ProductID)
-                ? ConnectionKind.Dongle
-                : ConnectionKind.Wired;
+            var connection = IsReceiver(stream.Device) ? ConnectionKind.Dongle : ConnectionKind.Wired;
             var connRateHz = Sonix64Protocol.ReadConnection(stream, dbg);
             // The live register tracks on-mouse rate switching; the connection
             // register only knows the rate the link was established with.
@@ -276,8 +285,16 @@ public sealed class Sonix64Backend : IHidBackend
             .ThenByDescending(d => d.DevicePath) // mi_03 is the config interface; probe it before mi_02
             .ToList();
 
+        T? onCable = null;
         foreach (var device in candidates)
         {
+            // A mouse on the cable always answers and would hide the one in use for good, so receivers are still asked.
+            // One without its mouse costs 900 ms each time, though.
+            if (onCable is not null && (!IsReceiver(device) || WasSilentJustNow(device)))
+            {
+                continue;
+            }
+
             HidStream? stream = null;
             try
             {
@@ -289,11 +306,18 @@ public sealed class Sonix64Backend : IHidBackend
                 stream.ReadTimeout = 500;
                 stream.WriteTimeout = 500;
 
+                _silentSince[device.DevicePath] = _timeProvider.GetTimestamp();
                 var result = read(stream, debug);
                 if (result is not null)
                 {
+                    _silentSince.Remove(device.DevicePath);
                     _lastDevicePath = device.DevicePath;
-                    return result;
+                    if (!allowDeviceSwitch || IsReceiver(device))
+                    {
+                        return result;
+                    }
+
+                    onCable = result;
                 }
             }
             catch
@@ -306,8 +330,14 @@ public sealed class Sonix64Backend : IHidBackend
             }
         }
 
-        return null;
+        return onCable;
     }
+
+    private bool IsReceiver(HidDevice device) => _descriptor.DongleProductIds.Contains(device.ProductID);
+
+    private bool WasSilentJustNow(HidDevice device) =>
+        _silentSince.TryGetValue(device.DevicePath, out var asked)
+        && _timeProvider.GetElapsedTime(asked) < SilentReceiverPause;
 
     private bool IsCandidate(HidDevice device)
     {

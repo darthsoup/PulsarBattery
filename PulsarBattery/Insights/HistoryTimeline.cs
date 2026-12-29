@@ -128,6 +128,8 @@ public sealed partial class HistoryDay : ObservableCollection<object>
 
     public DateTime Date { get; }
 
+    internal TimeZoneInfo Zone { get; } = TimeZoneInfo.Local;
+
     public string Title => DurationText.Day(Date, DateTime.Now.Date);
 
     public string Summary
@@ -210,8 +212,9 @@ internal static class HistoryTimeline
     /// <summary>Applies a rebuilt timeline in place, so new readings neither flicker nor lose the scroll position.</summary>
     public static void Merge(ObservableCollection<HistoryDay> target, IReadOnlyList<HistoryDay> source)
     {
-        // Only another time zone takes the newest day away, and removing the first group of a long scrolled list crashes WinUI.
-        if (source.Count > 0 && target.Count > 0 && target[0].Date > source[0].Date)
+        // Another time zone changes every row, and can take the newest day away: removing the first group of a long
+        // scrolled list crashes WinUI, so the list starts over.
+        if (source.Count > 0 && target.Count > 0 && (target[0].Date > source[0].Date || !target[0].Zone.Equals(source[0].Zone)))
         {
             target.Clear();
         }

@@ -62,8 +62,8 @@ internal static class NotificationHelper
 
     /// <summary>Returns whether the toast or the sound reached the user.</summary>
     /// <param name="isTest">Shows what a warning is like, in words that nobody takes for a real one.</param>
-    public static bool NotifyLowBattery(int batteryPercentage, int thresholdPercent, string? model, bool isTest = false) =>
-        Notifier.Notify(batteryPercentage, thresholdPercent, model, isTest);
+    public static bool NotifyLowBattery(int batteryPercentage, int thresholdPercent, BatteryMonitor.Mouse? mouse, bool isTest = false) =>
+        Notifier.Notify(batteryPercentage, thresholdPercent, mouse, isTest);
 
     /// <summary>Windows 11 hides new tray icons, so closing the window for the first time looks like an exit.</summary>
     public static void ShowTrayHint() => ShowToast(new LowBatteryToast(
@@ -75,10 +75,16 @@ internal static class NotificationHelper
     /// <summary>The warning no longer applies: silences the alarm and withdraws the toast.</summary>
     public static void ClearLowBattery() => Notifier.Clear();
 
+    /// <summary>This mouse charges now; the warning of another one stays.</summary>
+    public static void ClearLowBattery(BatteryMonitor.Mouse mouse) => Notifier.Clear(mouse);
+
     public static void StopLowBatterySound() => Notifier.StopAlarm();
 
-    /// <summary>The alarm sounds right now, whether as a real warning or as a test.</summary>
+    /// <summary>The alarm sounds or is about to, whether as a real warning or as a test.</summary>
     public static bool IsLowBatterySoundPlaying => AlertSound.IsPlaying;
+
+    /// <summary>What has reached the user from the last test; the alarm is only confirmed after a moment.</summary>
+    public static (bool IsToastShown, AlarmProgress Alarm) TestResult => Notifier.TestResult;
 
     public static void Unregister()
     {

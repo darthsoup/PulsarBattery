@@ -168,6 +168,7 @@
   "Send test warning": "Testwarnung senden",
   "Test warning sent": "Testwarnung gesendet",
   "Windows blocked the notification": "Windows hat die Benachrichtigung blockiert",
+  "Starting the alarm sound...": "Der Alarmton wird gestartet...",
   "Only the alarm sound got through.": "Nur der Alarmton kam durch.",
   "The test warning could not be sent": "Die Testwarnung konnte nicht gesendet werden",
   "No alarm sound is available.": "Es ist kein Alarmton verfügbar.",

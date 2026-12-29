@@ -77,7 +77,31 @@ public sealed class PulsarBatteryReaderTests : IDisposable
 
         used.Status = null;
         Assert.Equal(4, reader.ReadBatteryStatus()?.Percentage);
-        Assert.Same(idle.Snapshot, reader.ReadDeviceSettingsSnapshot());
+        Assert.Null(reader.ReadDeviceSettingsSnapshot());
+    }
+
+    [Theory]
+    [InlineData("cmouse")]
+    [InlineData("x2")]
+    public void ALevelRepeatedForAMouseOutOfReachIsMarked(string protocol)
+    {
+        var mouse = new FakeLegacyMouse();
+        var reader = CreateReader(protocol, mouse);
+        Assert.True(reader.ReadBatteryStatus()?.IsMouseOnline);
+
+        mouse.Online = false;
+
+        Assert.Equal((50, false), reader.ReadBatteryStatus() is { } status ? (status.Percentage, status.IsMouseOnline) : default);
+    }
+
+    [Theory]
+    [InlineData("cmouse")]
+    [InlineData("x2")]
+    public void AMouseCountsAsReachedUnlessItsReceiverDeniesIt(string protocol)
+    {
+        var reader = CreateReader(protocol, new FakeLegacyMouse { TellsOnline = false });
+
+        Assert.True(reader.ReadBatteryStatus()?.IsMouseOnline);
     }
 
     [Fact]
@@ -136,6 +160,50 @@ public sealed class PulsarBatteryReaderTests : IDisposable
         Assert.Null(reader.ReadDeviceSettingsSnapshot());
         Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), backend.Target));
         Assert.Equal(0, backend.Writes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMouseThatAReceiverOnlyRepeatedIsNotUsedBeforeItAnswers(bool sameProtocol)
+    {
+        var shown = new FakeBackend("shown") { Status = Level(60) };
+        var other = sameProtocol ? shown : new FakeBackend("other");
+        var reader = new PulsarBatteryReader(sameProtocol ? [shown] : [shown, other], _choice);
+        reader.ReadBatteryStatus();
+        reader.ReadDeviceSettingsSnapshot();
+        shown.Status = null;
+        other.Status = Level(80) with { Model = "Other mouse", IsMouseOnline = false, Target = new DeviceTarget("fake", "other", "other") };
+        Assert.Equal("Other mouse", reader.ReadBatteryStatus()?.Model);
+
+        other.Status = other.Status with { IsMouseOnline = true };
+
+        Assert.Null(reader.ReadDeviceSettingsSnapshot());
+        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), shown.Target));
+        Assert.Null(reader.ReadDeviceSettingsSnapshot());
+        Assert.Null(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), shown.Target));
+        Assert.Equal(0, other.Writes);
+
+        reader.ReadBatteryStatus();
+        Assert.Same(other.Snapshot, reader.ReadDeviceSettingsSnapshot());
+        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), other.Target));
+    }
+
+    [Fact]
+    public void AnEditStillReachesItsMouseAfterAReceiverRepeatedTheLevelOfAnother()
+    {
+        var shown = new FakeBackend("shown") { Status = Level(60) };
+        var other = new FakeBackend("other") { Status = Level(80) with { Model = "Other mouse", IsMouseOnline = false } };
+        var reader = new PulsarBatteryReader([shown, other], _choice);
+        reader.ReadBatteryStatus();
+        reader.ReadDeviceSettingsSnapshot();
+        shown.Status = null;
+        Assert.Equal("Other mouse", reader.ReadBatteryStatus()?.Model);
+
+        shown.Status = Level(59);
+
+        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), shown.Target));
+        Assert.Equal((1, 0), (shown.Writes, other.Writes));
     }
 
     [Fact]

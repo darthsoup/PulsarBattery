@@ -195,6 +195,75 @@ public sealed class BatteryMonitorTests
         Assert.Equal((1, 1), (fixture.Alerts.Count, fixture.ClearCount));
     }
 
+    [Theory]
+    [InlineData("Other mouse", null)]
+    [InlineData("Test mouse", 0x5802)]
+    public async Task TwoLowMiceThatTakeTurnsWarnOnceEachPerCooldown(string model, int? protocolModelId)
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1, AlertCooldownMinutes = 24 * 60 };
+        var other = Status(1) with { Model = model, ProtocolModelId = protocolModelId, Connection = ConnectionKind.Dongle };
+        fixture.Monitor.Start();
+
+        await fixture.CompleteReadsAsync(Status(4), other, Status(4), other, Status(4), other);
+        Assert.Equal([Status(4), other], fixture.Alerts.Select(alert => alert.Status));
+
+        var read = await fixture.NextReadAsync();
+        fixture.Clock.Advance(TimeSpan.FromHours(24));
+        read.Complete(Status(3));
+        await fixture.WaitForEvaluationAsync(read.Number);
+        await fixture.CompleteReadsAsync(other, Status(3), other);
+        await fixture.DisposeAsync();
+        Assert.Equal([Status(4), other, Status(3), other], fixture.Alerts.Select(alert => alert.Status));
+    }
+
+    [Fact]
+    public async Task AnotherMouseThatNeedsNoWarningDoesNotEndTheCooldown()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1 };
+        var other = Status(60) with { Model = "Other mouse", Connection = ConnectionKind.Dongle };
+        fixture.Monitor.Start();
+
+        await fixture.CompleteReadsAsync(Status(4), other, Status(4), other with { IsCharging = true }, Status(4));
+        await fixture.DisposeAsync();
+
+        Assert.Equal((1, 1), (fixture.Alerts.Count, fixture.ClearCount));
+    }
+
+    [Fact]
+    public async Task AChargedMouseOnTheCableEndsItsOwnCooldownButNotTheAlarmOfAnother()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1, AlertCooldownMinutes = 24 * 60 };
+        var other = Status(4) with { Model = "Other mouse", Connection = ConnectionKind.Dongle };
+        fixture.Monitor.Start();
+        await fixture.CompleteReadsAsync(other, Status(4));
+        fixture.IsWarningSounding = true;
+
+        await fixture.CompleteReadsAsync(other with { IsCharging = true, Connection = ConnectionKind.Wired }, Status(4));
+        Assert.Equal((2, 0, 0), (fixture.Alerts.Count, fixture.SoundStopCount, fixture.ClearCount));
+
+        fixture.IsWarningSounding = false;
+        await fixture.CompleteReadsAsync(other, other, Status(4));
+        await fixture.DisposeAsync();
+        Assert.Equal([other, Status(4), other], fixture.Alerts.Select(alert => alert.Status));
+    }
+
+    [Fact]
+    public async Task AFirstWarningIsNotHeldBackForAMouseThatStaysLowOnTheCable()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1 };
+        var cabled = Status(3) with { Model = "Other mouse", Connection = ConnectionKind.Wired };
+        fixture.Monitor.Start();
+
+        await fixture.CompleteReadsAsync(Status(4), cabled, Status(4), cabled);
+        await fixture.DisposeAsync();
+
+        Assert.Equal([Status(4), cabled], fixture.Alerts.Select(alert => alert.Status));
+    }
+
     [Fact]
     public async Task UnlockSilencesTheWarning()
     {
@@ -477,6 +546,26 @@ public sealed class BatteryMonitorTests
     }
 
     [Fact]
+    public async Task ALostWarningIsRepeatedForItsOwnMouseOnly()
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        fixture.Settings = fixture.Settings with { PollIntervalMinutes = 1, AlertCooldownMinutes = 24 * 60 };
+        var other = Status(4) with { Model = "Other mouse" };
+        var third = Status(4) with { Model = "Third mouse" };
+        fixture.Monitor.Start();
+        await fixture.CompleteReadsAsync(Status(4), other);
+
+        var read = await fixture.NextReadAsync();
+        fixture.WasWarningLost = true;
+        read.Complete(Status(4));
+        await fixture.WaitForEvaluationAsync(read.Number);
+        await fixture.CompleteReadsAsync(third, other, Status(4));
+        await fixture.DisposeAsync();
+
+        Assert.Equal([Status(4), other, third, other], fixture.Alerts.Select(alert => alert.Status));
+    }
+
+    [Fact]
     public async Task DisposalDuringReadSuppressesLateAlertAndIgnoresLaterSessionEvents()
     {
         await using var fixture = new MonitorFixture();
@@ -584,7 +673,8 @@ public sealed class BatteryMonitorTests
         public async Task<ReadRequest> NextReadAsync()
             => await _reads.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout);
 
-        /// <summary>Answers one read per status and waits until the last one is evaluated.</summary>
+        /// <summary>Answers one read per status and waits until the check of the last one looks at its level.
+        /// That check may still run afterwards, so move the clock only while the next read is waiting.</summary>
         public async Task CompleteReadsAsync(params PulsarBatteryReader.BatteryStatus?[] statuses)
         {
             foreach (var status in statuses)

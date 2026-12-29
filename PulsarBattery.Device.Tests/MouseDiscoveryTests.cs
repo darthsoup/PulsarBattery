@@ -1,4 +1,5 @@
 using PulsarBattery.Device;
+using PulsarBattery.Services;
 
 namespace PulsarBattery.Device.Tests;
 
@@ -202,6 +203,45 @@ public sealed class MouseDiscoveryTests
     }
 
     [Fact]
+    public void SonixInUseIsShownAgainAfterAnotherOneOnTheCable()
+    {
+        var used = new FakeSonixMouse { Asleep = true };
+        var cabled = new FakeSonixMouse();
+        var clock = new ManualClock();
+        var backend = CreateSonixBackend(used, cabled, clock);
+        Assert.Equal(ConnectionKind.Wired, backend.ReadBatteryStatus(debug: false)?.Connection);
+
+        used.Asleep = false;
+        used.Requests.Clear();
+        Assert.Equal(ConnectionKind.Wired, backend.ReadBatteryStatus(debug: false)?.Connection);
+        Assert.NotNull(backend.ReadSettingsSnapshot(debug: false));
+        Assert.True(backend.ApplySettings(new DeviceSettings(DpiStage: 3), debug: false));
+        Assert.Equal(3, cabled.ActiveStage);
+        Assert.Empty(used.Requests);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(ConnectionKind.Dongle, backend.ReadBatteryStatus(debug: false)?.Connection);
+    }
+
+    [Fact]
+    public void SonixThatOneReaderMissedIsFoundAgainByTheOther()
+    {
+        var used = new FakeSonixMouse();
+        var cabled = new FakeSonixMouse();
+        var choice = new PulsarBatteryReader.MouseChoice();
+        var window = new PulsarBatteryReader([CreateSonixBackend(used, cabled)], choice);
+        var monitor = new PulsarBatteryReader([CreateSonixBackend(used, cabled)], choice);
+        Assert.Equal(ConnectionKind.Dongle, monitor.ReadBatteryStatus()?.Connection);
+
+        used.Asleep = true;
+        Assert.Equal(ConnectionKind.Wired, window.ReadBatteryStatus()?.Connection);
+        used.Asleep = false;
+
+        Assert.Equal(ConnectionKind.Dongle, monitor.ReadBatteryStatus()?.Connection);
+        Assert.Equal(ConnectionKind.Dongle, window.ReadBatteryStatus()?.Connection);
+    }
+
+    [Fact]
     public void SonixAsksTheMouseAnotherReaderUsesBeforeItsOwn()
     {
         FakeHidDevice own = new(0x3710, 0x5403, "b", new FakeSonixMouse(), feature: 65);
@@ -252,6 +292,23 @@ public sealed class MouseDiscoveryTests
     private static CmouseLegacyBackend CreateCmouseBackend(params IReadOnlyList<FakeLegacyMouse> mice) =>
         new(new CmouseSettingsBackupStore("unused: battery reads never save a backup"), _ => mice.Select(mouse => mouse.Reader!));
 
+    private static Sonix64Backend CreateSonixBackend(FakeSonixMouse onReceiver, FakeSonixMouse onCable, TimeProvider? clock = null) =>
+        new(
+            new DeviceDescriptor("X2 V3 eS", 0x3710, [0x3406, 0x5403], [0x5403]),
+            _ => [new FakeHidDevice(0x3710, 0x5403, "b-receiver", onReceiver, feature: 65), new FakeHidDevice(0x3710, 0x3406, "a-cable", onCable, feature: 65)],
+            clock);
+
     private static FakeHidDevice CreateX2Device(string path, FakeLegacyMouse mouse, int input, int feature = 0) =>
         new(0x25A7, 0xFA7C, path, mouse, input, feature: feature);
+
+    private sealed class ManualClock : TimeProvider
+    {
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void Advance(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
+    }
 }

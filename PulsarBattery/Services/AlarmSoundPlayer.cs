@@ -1,6 +1,7 @@
 using PulsarBattery.Tools;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace PulsarBattery.Services;
@@ -12,7 +13,23 @@ internal interface IAlarmPlayback : IDisposable
 {
     event EventHandler? Completed;
     event EventHandler? Failed;
+
+    /// <summary>The output has confirmed that the sound plays; <see cref="Play"/> only asks for it.</summary>
+    bool IsSounding { get; }
+
     void Play();
+}
+
+/// <summary>How far the last alarm got.</summary>
+internal enum AlarmProgress
+{
+    /// <summary>There was none, or it was stopped.</summary>
+    None,
+    /// <summary>Requested, but no output has confirmed it yet.</summary>
+    Starting,
+    Heard,
+    /// <summary>Every output failed.</summary>
+    Failed,
 }
 
 internal sealed class AlarmSoundPlayer(
@@ -24,6 +41,7 @@ internal sealed class AlarmSoundPlayer(
     // Each playback with the way to start the fallback sound on the same output, or null when none is left.
     private readonly Dictionary<IAlarmPlayback, Func<IAlarmPlayback>?> _playbacks = new(ReferenceEqualityComparer.Instance);
     private long _generation;
+    private bool _isRequested;
     private bool _isStarting;
     private bool _wasHeard;
     private bool _disposed;
@@ -32,9 +50,24 @@ internal sealed class AlarmSoundPlayer(
     /// <summary>An alarm that <see cref="Play"/> accepted failed on every output, so nobody heard it.</summary>
     public event EventHandler? Silent;
 
+    /// <summary>True from the request on, before any output has confirmed the sound; see <see cref="Progress"/>.</summary>
     public bool IsPlaying
     {
         get { lock (_gate) return _isStarting || _playbacks.Count > 0; }
+    }
+
+    public AlarmProgress Progress
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return !_isRequested ? AlarmProgress.None
+                    : _wasHeard || _playbacks.Keys.Any(playback => playback.IsSounding) ? AlarmProgress.Heard
+                    : IsPlaying ? AlarmProgress.Starting
+                    : AlarmProgress.Failed;
+            }
+        }
     }
 
     internal Task PendingStart
@@ -53,6 +86,7 @@ internal sealed class AlarmSoundPlayer(
             }
 
             StopLocked();
+            _isRequested = true;
             fallbackUri = fallbackUri == soundUri ? null : fallbackUri;
             if (!allOutputs)
             {
@@ -205,6 +239,7 @@ internal sealed class AlarmSoundPlayer(
     private void StopLocked()
     {
         _generation++;
+        _isRequested = false;
         _isStarting = false;
         _wasHeard = false;
         var playbacks = new List<IAlarmPlayback>(_playbacks.Keys);

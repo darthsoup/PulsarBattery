@@ -4,6 +4,8 @@ namespace PulsarBattery.Device.Tests;
 
 public sealed class LowBatteryNotifierTests : IDisposable
 {
+    private static readonly BatteryMonitor.Mouse Mouse = new("Mouse", 0x5801);
+
     private readonly string _defaultSound = Path.GetTempFileName();
     private readonly string _customSound = Path.GetTempFileName();
 
@@ -18,7 +20,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     {
         var fixture = new NotifierFixture(_defaultSound);
 
-        Assert.True(fixture.Notifier.Notify(4, 5, "X2 CrazyLight", isTest: false));
+        Assert.True(fixture.Notifier.Notify(4, 5, new("X2 CrazyLight", 0x5801), isTest: false));
 
         var toast = Assert.Single(fixture.Toasts);
         Assert.Equal("Mouse battery low", toast.Title);
@@ -35,7 +37,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     {
         var fixture = new NotifierFixture(_defaultSound);
 
-        fixture.Notifier.Notify(percentage, 30, "Mouse", isTest: false);
+        fixture.Notifier.Notify(percentage, 30, Mouse, isTest: false);
 
         Assert.Equal(expectedTitle, Assert.Single(fixture.Toasts).Title);
     }
@@ -47,7 +49,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     {
         var fixture = new NotifierFixture(_defaultSound);
 
-        fixture.Notifier.Notify(4, 5, model, isTest: false);
+        fixture.Notifier.Notify(4, 5, model is null ? null : new(model, null), isTest: false);
 
         Assert.Equal("Your mouse has 4% left.", Assert.Single(fixture.Toasts).Message);
     }
@@ -57,7 +59,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     {
         var fixture = new NotifierFixture(_defaultSound);
 
-        fixture.Notifier.Notify(14, 15, "-", isTest: true);
+        fixture.Notifier.Notify(14, 15, new("-", null), isTest: true);
 
         var toast = Assert.Single(fixture.Toasts);
         Assert.True(toast.IsTest);
@@ -87,7 +89,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
         var fixture = new NotifierFixture(_defaultSound) { AlarmFailsToStart = alarmFails };
         fixture.Settings = fixture.Settings with { EnableBeeps = soundsEnabled };
 
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
 
         var toast = Assert.Single(fixture.Toasts);
         Assert.Equal(expectedMuted, toast.IsMuted);
@@ -105,7 +107,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
         var fixture = new NotifierFixture(_defaultSound) { IsToastVisible = toastVisible };
         fixture.Settings = fixture.Settings with { EnableBeeps = soundsEnabled };
 
-        Assert.Equal(expected, fixture.Notifier.Notify(4, 5, "Mouse", isTest: false));
+        Assert.Equal(expected, fixture.Notifier.Notify(4, 5, Mouse, isTest: false));
         Assert.Single(fixture.Toasts);
     }
 
@@ -113,7 +115,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     public void AlarmThatFailsLaterRepeatsTheToastWithTheWindowsSound()
     {
         var fixture = new NotifierFixture(_defaultSound);
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
 
         fixture.Playbacks[^1].Fail();
 
@@ -129,15 +131,15 @@ public sealed class LowBatteryNotifierTests : IDisposable
     public void OnlyARealWarningWithoutToastAndSoundCountsAsLost(bool toastVisible, bool isTest, bool expected)
     {
         var fixture = new NotifierFixture(_defaultSound) { IsToastVisible = toastVisible };
-        Assert.True(fixture.Notifier.Notify(4, 5, "Mouse", isTest));
+        Assert.True(fixture.Notifier.Notify(4, 5, Mouse, isTest));
         Assert.False(fixture.Notifier.WasWarningLost);
 
         fixture.Playbacks[^1].Fail();
 
         Assert.Equal(expected, fixture.Notifier.WasWarningLost);
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: true);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: true);
         Assert.Equal(expected, fixture.Notifier.WasWarningLost);
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
         Assert.False(fixture.Notifier.WasWarningLost);
     }
 
@@ -145,11 +147,11 @@ public sealed class LowBatteryNotifierTests : IDisposable
     public void WarningStaysLostUntilANewAttemptReachesTheUser()
     {
         var fixture = new NotifierFixture(_defaultSound) { IsToastVisible = false };
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
         fixture.Playbacks[^1].Fail();
 
         fixture.AlarmFailsToStart = true;
-        Assert.False(fixture.Notifier.Notify(4, 5, "Mouse", isTest: false));
+        Assert.False(fixture.Notifier.Notify(4, 5, Mouse, isTest: false));
 
         Assert.True(fixture.Notifier.WasWarningLost);
     }
@@ -158,7 +160,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     public void WarningStopsSoundingWhenTheAlarmHasPlayedToItsEnd()
     {
         var fixture = new NotifierFixture(_defaultSound);
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
 
         fixture.Playbacks[^1].Complete();
 
@@ -172,7 +174,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     {
         var fixture = new NotifierFixture(_defaultSound);
         fixture.Settings = fixture.Settings with { LowBatterySoundPath = _customSound };
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
 
         fixture.Playbacks[0].Fail();
 
@@ -188,7 +190,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
         fixture.Settings = fixture.Settings with { LowBatterySoundPath = _customSound };
         File.Delete(_customSound);
 
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
 
         Assert.Equal(_defaultSound, Assert.Single(fixture.Sounds).LocalPath);
     }
@@ -199,7 +201,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
         var fixture = new NotifierFixture(_defaultSound);
         File.Delete(_defaultSound);
 
-        Assert.True(fixture.Notifier.Notify(4, 5, "Mouse", isTest: false));
+        Assert.True(fixture.Notifier.Notify(4, 5, Mouse, isTest: false));
 
         Assert.Empty(fixture.Playbacks);
         Assert.False(Assert.Single(fixture.Toasts).IsMuted);
@@ -212,7 +214,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
     public void StopButtonOnlySilencesAndEveryOtherClickAlsoOpensTheWindow(string argument, int expectedOpens)
     {
         var fixture = new NotifierFixture(_defaultSound);
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
 
         fixture.Notifier.OnToastInvoked(argument);
 
@@ -226,10 +228,29 @@ public sealed class LowBatteryNotifierTests : IDisposable
     public void ClearSilencesTheAlarmAndWithdrawsTheToast()
     {
         var fixture = new NotifierFixture(_defaultSound);
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
 
         fixture.Notifier.Clear();
 
+        Assert.False(fixture.Notifier.IsWarningSounding);
+        Assert.Equal(1, fixture.WithdrawCount);
+    }
+
+    [Theory]
+    [InlineData("Other mouse", null)]
+    [InlineData("Mouse", 0x5802)]
+    public void AChargingMouseOnlyClearsItsOwnWarning(string model, int? protocolModelId)
+    {
+        var fixture = new NotifierFixture(_defaultSound);
+        var other = new BatteryMonitor.Mouse(model, protocolModelId);
+        fixture.Notifier.Notify(4, 5, other, isTest: false);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
+
+        fixture.Notifier.Clear(other);
+        Assert.True(fixture.Notifier.IsWarningSounding);
+        Assert.Equal(0, fixture.WithdrawCount);
+
+        fixture.Notifier.Clear(Mouse);
         Assert.False(fixture.Notifier.IsWarningSounding);
         Assert.Equal(1, fixture.WithdrawCount);
     }
@@ -239,10 +260,61 @@ public sealed class LowBatteryNotifierTests : IDisposable
     {
         var fixture = new NotifierFixture(_defaultSound);
 
-        fixture.Notifier.Notify(4, 5, "Mouse", isTest: true);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: true);
 
         Assert.Equal(1, fixture.Playbacks[0].PlayCount);
         Assert.False(fixture.Notifier.IsWarningSounding);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TestResultWaitsForTheAlarmInsteadOfClaimingIt(bool toastVisible)
+    {
+        var fixture = new NotifierFixture(_defaultSound) { IsToastVisible = toastVisible };
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: true);
+        Assert.Equal((toastVisible, AlarmProgress.Starting), fixture.Notifier.TestResult);
+
+        fixture.Playbacks[^1].IsSounding = true;
+        Assert.Equal((toastVisible, AlarmProgress.Heard), fixture.Notifier.TestResult);
+
+        fixture.Playbacks[^1].Fail();
+        Assert.Equal((toastVisible, AlarmProgress.Failed), fixture.Notifier.TestResult);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TestResultCountsTheToastThatReplacesAFailedAlarm(bool firstToastVisible)
+    {
+        var fixture = new NotifierFixture(_defaultSound) { IsToastVisible = firstToastVisible };
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: true);
+        fixture.IsToastVisible = !firstToastVisible;
+
+        fixture.Playbacks[^1].Fail();
+
+        Assert.Equal((true, AlarmProgress.Failed), fixture.Notifier.TestResult);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TestResultDoesNotCountTheAlarmOfARealWarning(bool isReplaced)
+    {
+        var fixture = new NotifierFixture(_defaultSound);
+        fixture.Notifier.Notify(4, 5, Mouse, isTest: true);
+
+        if (isReplaced)
+        {
+            fixture.Notifier.Notify(4, 5, Mouse, isTest: false);
+            fixture.Playbacks[^1].IsSounding = true;
+        }
+        else
+        {
+            fixture.Notifier.StopAlarm();
+        }
+
+        Assert.Equal((true, AlarmProgress.None), fixture.Notifier.TestResult);
     }
 
     private sealed class NotifierFixture
@@ -268,7 +340,7 @@ public sealed class LowBatteryNotifierTests : IDisposable
         public LowBatteryNotifier Notifier { get; }
         public AppSettings Settings { get; set; } = new();
         public bool AlarmFailsToStart { get; set; }
-        public bool IsToastVisible { get; init; } = true;
+        public bool IsToastVisible { get; set; } = true;
         public List<LowBatteryToast> Toasts { get; } = [];
         public List<Uri> Sounds { get; } = [];
         public List<FakePlayback> Playbacks { get; } = [];

@@ -42,6 +42,7 @@ public sealed partial class SettingsPage : Page
     private bool _isChangingAutostart;
     private bool _isChoosingSound;
     private bool _isSoundPlaying;
+    private (bool IsToastShown, AlarmProgress Alarm) _shownTestResult;
 
     // The player does not report the end of a sound, so this runs while one plays.
     private readonly DispatcherTimer _soundTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
@@ -552,44 +553,67 @@ public sealed partial class SettingsPage : Page
 
         CloseMessage(TestResultInfoBar);
         var threshold = viewModel.AlertThresholdUnlockedPercent;
-        var isSent = NotificationHelper.NotifyLowBattery(threshold, threshold, model: null, isTest: true);
-        var isBlocked = NotificationHelper.AreNotificationsBlocked;
+        NotificationHelper.NotifyLowBattery(threshold, threshold, mouse: null, isTest: true);
         UpdateNotificationsBlockedHint();
         UpdateTestWarningButton();
-        var silence = viewModel.EnableBeeps ? Loc.T("No alarm sound is available.") : Loc.T("The alarm sound is off.");
+        ShowTestResult(viewModel);
+    }
 
-        if (isBlocked)
+    private void ShowTestResult(MainViewModel viewModel)
+    {
+        _shownTestResult = NotificationHelper.TestResult;
+        var isToastShown = _shownTestResult.IsToastShown;
+        var silence = viewModel.EnableBeeps ? Loc.T("No alarm sound is available.") : Loc.T("The alarm sound is off.");
+        var (severity, message) = _shownTestResult switch
         {
-            ShowMessage(TestResultInfoBar, _isSoundPlaying ? InfoBarSeverity.Warning : InfoBarSeverity.Error,
-                Loc.T("Windows blocked the notification"),
-                _isSoundPlaying ? Loc.T("Only the alarm sound got through.") : silence);
+            (true, AlarmProgress.None or AlarmProgress.Failed) when viewModel.EnableBeeps => (InfoBarSeverity.Warning, silence),
+            (true, _) => (InfoBarSeverity.Success, Loc.T("Nothing on the screen? Turn off \"Do not disturb\" in Windows.")),
+            (false, AlarmProgress.Starting) => (InfoBarSeverity.Informational, Loc.T("Starting the alarm sound...")),
+            (false, AlarmProgress.Heard) => (InfoBarSeverity.Warning, Loc.T("Only the alarm sound got through.")),
+            _ => (InfoBarSeverity.Error, silence),
+        };
+        if (TestResultInfoBar.IsOpen && TestResultInfoBar.Severity == severity && TestResultInfoBar.Message == message)
+        {
+            return;
         }
-        else if (isSent && viewModel.EnableBeeps && !_isSoundPlaying)
+
+        ShowMessage(TestResultInfoBar, severity, isToastShown ? Loc.T("Test warning sent")
+            : NotificationHelper.AreNotificationsBlocked ? Loc.T("Windows blocked the notification")
+            : Loc.T("The test warning could not be sent"), message);
+    }
+
+    /// <summary>Whether an output really plays the alarm turns out only after the click, so the open result follows it.</summary>
+    private void UpdateTestResult()
+    {
+        var result = NotificationHelper.TestResult;
+        if (!TestResultInfoBar.IsOpen || result == _shownTestResult || ViewModel is not { } viewModel)
         {
-            ShowMessage(TestResultInfoBar, InfoBarSeverity.Warning, Loc.T("Test warning sent"), silence);
+            return;
         }
-        else if (isSent)
+
+        if (result.Alarm != AlarmProgress.None)
         {
-            ShowMessage(TestResultInfoBar, InfoBarSeverity.Success,
-                Loc.T("Test warning sent"),
-                Loc.T("Nothing on the screen? Turn off \"Do not disturb\" in Windows."));
+            ShowTestResult(viewModel);
         }
-        else
+        else if (_shownTestResult.Alarm == AlarmProgress.Starting)
         {
-            ShowMessage(TestResultInfoBar, InfoBarSeverity.Error, Loc.T("The test warning could not be sent"), silence);
+            // Stopped before anybody could hear it.
+            CloseMessage(TestResultInfoBar);
         }
     }
 
     // One button for both actions: nothing moves and focus stays put when the sound ends.
     private void UpdateTestWarningButton()
     {
+        var wasSoundPlaying = _isSoundPlaying;
         _isSoundPlaying = NotificationHelper.IsLowBatterySoundPlaying;
         if (_isSoundPlaying)
         {
             _soundTimer.Start();
         }
-        else
+        else if (!wasSoundPlaying)
         {
+            // Not at once: the toast that replaces a failed alarm comes a moment after its end.
             _soundTimer.Stop();
         }
 
@@ -600,6 +624,8 @@ public sealed partial class SettingsPage : Page
             SendTestWarningButton.Content = text;
             AutomationProperties.SetName(SendTestWarningButton, text);
         }
+
+        UpdateTestResult();
     }
 
     private void TestResultInfoBar_CloseButtonClick(InfoBar sender, object args)

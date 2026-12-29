@@ -32,11 +32,14 @@ internal static class WindowsAlarmAudio
         private MediaPlayer? _player;
         private MediaSource? _source;
         private readonly string _outputName;
+        private volatile bool _isSounding;
         private int _endPosted;
         private int _disposed;
 
         public event EventHandler? Completed;
         public event EventHandler? Failed;
+
+        public bool IsSounding => _isSounding;
 
         public Playback(Uri soundUri, DeviceInformation? device)
         {
@@ -90,7 +93,9 @@ internal static class WindowsAlarmAudio
         {
             try
             {
-                Log.Info(nameof(WindowsAlarmAudio), $"Low-battery audio on '{_outputName}' state={sender.PlaybackState}.");
+                var state = sender.PlaybackState;
+                _isSounding |= state == MediaPlaybackState.Playing;
+                Log.Info(nameof(WindowsAlarmAudio), $"Low-battery audio on '{_outputName}' state={state}.");
             }
             catch (Exception ex)
             {

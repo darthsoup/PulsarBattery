@@ -26,6 +26,10 @@ public sealed partial class HistoryPage : Page
     private static int _rangeDays = BatteryChart.AllDays;
 
     private readonly ObservableCollection<HistoryDay> _days = [];
+
+    // Neither midnight nor a journey to another time zone brings a reading that would refresh the names of the days.
+    private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(20) };
+    private LocalCalendar _shownCalendar;
     private MainViewModel? _subscribedViewModel;
     private bool _isPerformingAction;
     private bool _isRefreshQueued;
@@ -48,6 +52,7 @@ public sealed partial class HistoryPage : Page
         RangePicker.SelectedValue = _rangeDays;
         TrendChart.RangeDays = _rangeDays;
         DaysSource.Source = _days;
+        _clock.Tick += (_, _) => RefreshCalendar();
         Loaded += HistoryPage_Loaded;
         Unloaded += HistoryPage_Unloaded;
     }
@@ -68,10 +73,15 @@ public sealed partial class HistoryPage : Page
         }
 
         RefreshHistory();
+        _clock.Start();
         Motion.FadeInWhenShown(ActionInfoBar, Facts, ChartCard, EmptyState);
     }
 
-    private void HistoryPage_Unloaded(object sender, RoutedEventArgs e) => Unsubscribe();
+    private void HistoryPage_Unloaded(object sender, RoutedEventArgs e)
+    {
+        _clock.Stop();
+        Unsubscribe();
+    }
 
     private void Unsubscribe()
     {
@@ -95,6 +105,16 @@ public sealed partial class HistoryPage : Page
         }
     }
 
+    private void RefreshCalendar()
+    {
+        // .NET would keep the zone it has read first.
+        TimeZoneInfo.ClearCachedData();
+        if (_shownCalendar != LocalCalendar.At(DateTimeOffset.Now))
+        {
+            RefreshHistory();
+        }
+    }
+
     private void RefreshHistory()
     {
         if (_subscribedViewModel is not { } viewModel)
@@ -102,6 +122,7 @@ public sealed partial class HistoryPage : Page
             return;
         }
 
+        _shownCalendar = LocalCalendar.At(DateTimeOffset.Now);
         HistoryTimeline.Merge(_days, HistoryTimeline.Build(viewModel.History));
         var hasHistory = _days.Count > 0;
         ChartCard.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;

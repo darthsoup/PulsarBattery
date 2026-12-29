@@ -76,6 +76,11 @@ internal static class DurationText
         };
     }
 
+    /// <summary>"Last seen 12 min ago"; a level without a known time is only called the last known one.</summary>
+    public static string LastSeen(DateTimeOffset? moment, DateTimeOffset now) => moment is { } seen
+        ? string.Format(CultureInfo.CurrentCulture, Loc.T("Last seen {0}"), Ago(seen, now))
+        : Loc.T("Last known battery level");
+
     /// <summary>"today", "yesterday" or "6 days ago", counted in calendar days.</summary>
     public static string DaysAgo(DateTimeOffset moment, DateTimeOffset now)
     {
