@@ -186,7 +186,7 @@ public sealed class PulsarBatteryReaderTests : IDisposable
 
         reader.ReadBatteryStatus();
         Assert.Same(other.Snapshot, reader.ReadDeviceSettingsSnapshot());
-        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), other.Target));
+        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), other.Snapshot.Target));
     }
 
     [Fact]
@@ -204,6 +204,43 @@ public sealed class PulsarBatteryReaderTests : IDisposable
 
         Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), shown.Target));
         Assert.Equal((1, 0), (shown.Writes, other.Writes));
+    }
+
+    [Theory]
+    [InlineData("cmouse")]
+    [InlineData("x2")]
+    public void AnEditStillReachesItsMouseAfterAnotherReceiverOfItsProtocolRepeatedALevel(string protocol)
+    {
+        var shown = new FakeLegacyMouse();
+        var other = new FakeLegacyMouse { ModelId = 7, Online = false };
+        var reader = CreateReader(protocol, shown, other);
+        reader.ReadBatteryStatus();
+        var target = reader.ReadDeviceSettingsSnapshot()!.Target;
+        shown.Silent = true;
+        Assert.False(reader.ReadBatteryStatus()?.IsMouseOnline);
+
+        shown.Silent = false;
+
+        Assert.True(reader.ApplyDeviceSettings(new DeviceSettings(MotionSync: true), target));
+    }
+
+    [Theory]
+    [InlineData("cmouse")]
+    [InlineData("x2")]
+    public void SettingsCanBeReadAgainAfterOneMissedRead(string protocol)
+    {
+        var mouse = new FakeLegacyMouse();
+        var reader = CreateReader(protocol, mouse);
+        reader.ReadBatteryStatus();
+        var target = reader.ReadDeviceSettingsSnapshot()?.Target;
+        mouse.Silent = true;
+        Assert.Null(reader.ReadBatteryStatus());
+        Assert.Null(reader.ReadDeviceSettingsSnapshot());
+
+        mouse.Silent = false;
+
+        Assert.NotNull(target);
+        Assert.Equal(target, reader.ReadDeviceSettingsSnapshot()?.Target);
     }
 
     [Fact]
@@ -385,10 +422,11 @@ public sealed class PulsarBatteryReaderTests : IDisposable
 
         public DeviceTarget Target { get; } = new("fake", name, name);
 
-        public DeviceSettingsSnapshot Snapshot => field ??= new(
+        /// <summary>New with another mouse only, as each read of a real one is about the mouse that answered.</summary>
+        public DeviceSettingsSnapshot Snapshot => field is { } known && known.Target == (Status?.Target ?? Target) ? known : field = new(
             new DeviceSettings(MotionSync: false),
             new DeviceSettingsCapabilities(DeviceSettingField.MotionSync, DeviceSettingField.MotionSync, [], [], [], 0, 0, 0, []),
-            Target);
+            Status?.Target ?? Target);
 
         public int StatusReads { get; private set; }
 

@@ -380,8 +380,9 @@ public sealed class BatteryMonitor : IDisposable
             _warnings[mouse] = last with { IsWithdrawn = true };
         }
 
-        // Another mouse on the cable answers while the warned one sleeps, and says nothing about its battery.
-        var isUnrelated = status.Connection == ConnectionKind.Wired && _shownWarning is { } other && other.Mouse != mouse;
+        // Another mouse that charges or sleeps was not taken instead of the warned one and says nothing about its battery.
+        var isUnrelated = _shownWarning is { } other && other.Mouse != mouse
+            && (status.IsCharging || status.Connection == ConnectionKind.Wired || !status.IsMouseOnline);
         if (!isUnrelated && _shownWarning is { } shown && HasRecovered(status, Math.Min(shown.Threshold, highestThreshold)))
         {
             _shownWarning = null;

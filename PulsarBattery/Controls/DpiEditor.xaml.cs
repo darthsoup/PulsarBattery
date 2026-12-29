@@ -188,6 +188,16 @@ public sealed partial class DpiEditor : UserControl
         }
     }
 
+    // The slider takes no focus, so a number typed before would be committed later and undo the choice made on the scale.
+    private void ReplaceInBox(double dpi)
+    {
+        SetBox(dpi);
+        if (IsTyping)
+        {
+            FindInput(ExactBox)!.Text = ExactBox.Text;
+        }
+    }
+
     private bool IsTyping =>
         FindInput(ExactBox) is { } input && input.FocusState != FocusState.Unfocused && input.Text != ExactBox.Text;
 
@@ -220,7 +230,7 @@ public sealed partial class DpiEditor : UserControl
             var dpi = _scale.At(e.NewValue);
             NumberText.Text = Label(dpi);
             CommonPicker.SelectedValue = dpi;
-            ShowInBox(dpi);
+            ReplaceInBox(dpi);
         }
     }
 
@@ -231,6 +241,7 @@ public sealed partial class DpiEditor : UserControl
             // Start the glide to the exact place where the user let go, not at the previous value.
             var dpi = _scale.At(position);
             _number.JumpTo(dpi);
+            ReplaceInBox(dpi);
             Request(dpi);
         }
     }

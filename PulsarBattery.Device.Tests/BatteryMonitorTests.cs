@@ -250,6 +250,24 @@ public sealed class BatteryMonitorTests
         Assert.Equal([other, Status(4), other], fixture.Alerts.Select(alert => alert.Status));
     }
 
+    [Theory]
+    [InlineData(4, true, true)]
+    [InlineData(80, false, false)]
+    public async Task AnotherMouseThatChargesOrSleepsKeepsTheWarning(int percentage, bool isCharging, bool isOnline)
+    {
+        await using var fixture = new MonitorFixture(ShortLoopDelay) { PollEveryLoop = true };
+        var other = new PulsarBatteryReader.BatteryStatus(
+            percentage, isCharging, "Other mouse", ConnectionKind.Dongle, IsMouseOnline: isOnline);
+        fixture.Monitor.Start();
+        await fixture.CompleteReadsAsync(Status(4));
+        fixture.IsWarningSounding = true;
+
+        await fixture.CompleteReadsAsync(other, Status(4));
+        await fixture.DisposeAsync();
+
+        Assert.Equal((1, 0, 0), (fixture.Alerts.Count, fixture.SoundStopCount, fixture.ClearCount));
+    }
+
     [Fact]
     public async Task AFirstWarningIsNotHeldBackForAMouseThatStaysLowOnTheCable()
     {

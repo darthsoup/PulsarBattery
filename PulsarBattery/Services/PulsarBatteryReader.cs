@@ -78,7 +78,7 @@ public sealed class PulsarBatteryReader
 
     /// <summary>
     /// Applies non-null fields and returns whether every change was confirmed. Null when nothing was sent: the mouse is
-    /// gone or read-only, or the settings read last came from another one.
+    /// gone or read-only, or the status or settings read last came from another one.
     /// </summary>
     /// <param name="target">The mouse the change was made for, from the snapshot that was shown then.</param>
     public bool? ApplyDeviceSettings(DeviceSettings changes, DeviceTarget target, bool debug = false)
@@ -86,26 +86,22 @@ public sealed class PulsarBatteryReader
         lock (GlobalReadLock)
         {
             // A change can wait while another mouse of the same model takes over; only the connection tells them apart.
-            if (_settingsMouse is not var (backend, settingsTarget) || settingsTarget != target)
-            {
-                return null;
-            }
-
-            // One missed read clears the active backend while the page still accepts edits.
-            if (_activeBackend is null && FindMouse(backend, target, debug) is { } found && found.Target != _reportedMouse)
-            {
-                // Only a status read may introduce another mouse: the page still shows the old one, and its next edit would follow.
-                _activeBackend = null;
-                return null;
-            }
-
-            if (backend != _activeBackend)
+            if (_settingsMouse is not var (backend, settingsTarget)
+                || settingsTarget != target
+                || _reportedMouse != target
+                || FindReportedMouse(debug) != backend)
             {
                 return null;
             }
 
             try
             {
+                // A backend forgets what it may write as soon as it has met another mouse, even one that only sleeps.
+                if (!backend.SupportsSettingsWrite && backend.ReadSettingsSnapshot(debug)?.Target != target)
+                {
+                    return null;
+                }
+
                 return backend.SupportsSettingsWrite ? backend.ApplySettings(changes, debug) : null;
             }
             catch (Exception ex)
@@ -116,14 +112,14 @@ public sealed class PulsarBatteryReader
         }
     }
 
-    /// <summary>Settings of the mouse that answered the last battery read; null when none did.</summary>
+    /// <summary>Settings of the mouse that the last battery read reported; null when it does not answer.</summary>
     public DeviceSettingsSnapshot? ReadDeviceSettingsSnapshot(bool debug = false)
     {
         lock (GlobalReadLock)
         {
             // Status, settings and writes must stay on one backend: shared dongle PIDs make an
             // independent rescan unsafe when two Pulsar devices are connected.
-            if (_activeBackend is not { } backend)
+            if (FindReportedMouse(debug) is not { } backend)
             {
                 return null;
             }
@@ -146,6 +142,21 @@ public sealed class PulsarBatteryReader
                 return null;
             }
         }
+    }
+
+    /// <summary>One missed read clears the active backend while the page still accepts edits, so its mouse is looked for again.</summary>
+    private IHidBackend? FindReportedMouse(bool debug)
+    {
+        if (_activeBackend is null
+            && _settingsMouse is var (backend, target)
+            && FindMouse(backend, target, debug) is { } found
+            && found.Target != _reportedMouse)
+        {
+            // Only a status read may introduce another mouse: the page still shows the old one, and its next edit would follow.
+            _activeBackend = null;
+        }
+
+        return _activeBackend;
     }
 
     /// <summary>

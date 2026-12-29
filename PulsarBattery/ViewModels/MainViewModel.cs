@@ -391,7 +391,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
         catch
         {
-            // The file may be empty already, and then the readings that stay visible have to go back into it.
+            // The store undoes a failed clear, but not the deletion of a file. What stays visible is saved again.
             _unsavedHistory = [.. History];
             _ = SaveHistoryAsync();
             throw;
@@ -588,7 +588,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private void HandleMissedRead(PulsarBatteryReader.BatteryStatus? repeated = null)
     {
         _missedReads++;
-        SchedulePoll();
+        SchedulePoll(isReceiverAnswering: repeated is not null);
         if (_missedReads > 1 || !IsDeviceConnected)
         {
             NoDeviceFound = true;
@@ -604,13 +604,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     }
 
     /// <summary>After a miss the next try comes soon, so a mouse that wakes up is not missing for a whole interval.</summary>
-    private void SchedulePoll()
+    /// <param name="isReceiverAnswering">Then asking costs no timeouts, so an open window notices the mouse at once.</param>
+    private void SchedulePoll(bool isReceiverAnswering = false)
     {
         var configured = TimeSpan.FromMinutes(PollIntervalMinutes);
         var interval = _missedReads switch
         {
             0 => configured,
-            1 => FirstRetryDelay,
+            _ when _missedReads == 1 || (isReceiverAnswering && _isWindowActive) => FirstRetryDelay,
             _ => configured < MaximumRetryDelay ? configured : MaximumRetryDelay,
         };
         if (_pollTimer.Interval == interval)

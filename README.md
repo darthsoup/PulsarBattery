@@ -65,7 +65,7 @@ Pulsar Battery has no account, no telemetry and no update check. Your data stays
 | `settings.json`, `settings.json.bak` | Your app settings; the second file keeps settings that could not be read |
 | `readings.json`, `readings.json.bak` | Battery readings with time, charging state and mouse model |
 | `history.json`, `history.json.bak` | The same from version 0.5.4 and older; still read, and removed when you clear the history |
-| `readings.json.unread` | Readings that could not be read, kept instead of being overwritten; removed when you clear the history |
+| `readings.json.unread`, `readings.json.bak.unread` | Readings that could not be read, kept instead of being overwritten, with a number if there are several; removed when you clear the history |
 | `DeviceBackups` | Mouse settings as they were before the first change, on mice that support it |
 | `DeviceImages` | Downloaded mouse pictures |
 | `log.txt` | Only written when you start the app with `--verbose` |
