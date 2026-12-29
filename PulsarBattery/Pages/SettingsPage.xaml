@@ -255,6 +255,15 @@
                         <ToggleSwitch x:Name="MinimizeToTrayToggle" Toggled="SettingsToggle_Toggled" />
                     </settingscontrols:SettingsCard>
 
+                    <settingscontrols:SettingsCard x:Name="TaskbarDisplayCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE7F4;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <controls:SegmentedPicker x:Name="TaskbarDisplayPicker"
+                                                  MinWidth="240"
+                                                  SelectionRequested="TaskbarDisplayPicker_SelectionRequested" />
+                    </settingscontrols:SettingsCard>
+
                     <settingscontrols:SettingsCard x:Name="ShowBatteryInTrayCard">
                         <settingscontrols:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xEBA5;" />

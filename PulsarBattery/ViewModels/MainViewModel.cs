@@ -219,6 +219,23 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ? $"{ModelName}: {DurationText.Percent(BatteryPercentage)}\n{EstimateText}"
         : "Pulsar Battery";
 
+    internal DateTimeOffset? LastUpdated => _lastUpdated;
+
+    /// <summary>The strip shows the same facts as the tray icon.</summary>
+    internal TaskbarStripState TaskbarStripState
+    {
+        get
+        {
+            var icon = TrayIconState;
+            return new(
+                Percentage: icon.HasData ? icon.Percentage : null,
+                IsCharging: icon.IsCharging,
+                IsLow: icon.IsLow,
+                IsStale: icon.IsStale,
+                Title: TrayTooltipText.Replace("\n", ", ", StringComparison.Ordinal));
+        }
+    }
+
     private void NotifyTrayProperties()
     {
         OnPropertyChanged(nameof(TrayIconState));

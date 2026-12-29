@@ -5,6 +5,7 @@ using PulsarBattery.Tools;
 using PulsarBattery.ViewModels;
 using System;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 
 namespace PulsarBattery.Services;
 
@@ -16,6 +17,8 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
     private DispatcherQueue? _dispatcherQueue;
     private DispatcherQueueTimer? _refreshTimer;
     private MessageWindow? _messageWindow;
+    private TrayFlyoutWindow? _flyout;
+    private TaskbarStrip? _strip;
     private bool _shellCreateRequested;
     private bool _disposed;
 
@@ -25,7 +28,7 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
         {
             try
             {
-                return !_disposed && TaskbarIcon.TrayIcon.IsCreated;
+                return !_disposed && (_strip?.IsAvailable == true || TaskbarIcon.TrayIcon.IsCreated);
             }
             catch
             {
@@ -38,16 +41,8 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
     {
         InitializeComponent();
 
-        OpenMenuItem.Text = Loc.T("Open");
-        RefreshMenuItem.Text = Loc.T("Refresh");
-        SettingsMenuItem.Text = Loc.T("Settings");
-        ExitMenuItem.Text = Loc.T("Exit");
-
         TaskbarIcon.LeftClickCommand = new RelayCommand(App.ShowMainWindow);
-        OpenMenuItem.Command = new RelayCommand(App.ShowMainWindow);
-        RefreshMenuItem.Command = new RelayCommand(RefreshBattery);
-        SettingsMenuItem.Command = new RelayCommand(() => App.ShowMainWindow(openSettings: true));
-        ExitMenuItem.Command = new RelayCommand(App.ExitApplication);
+        TaskbarIcon.RightClickCommand = new RelayCommand(ShowFlyoutAtCursor);
     }
 
     public void ForceCreate(bool enablesEfficiencyMode = true)
@@ -64,6 +59,7 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
 
         // Forced render as belt and braces, in case the library's stored-handle behaviour ever changes.
         UpdateTrayIcon(force: true);
+        SyncStrip();
     }
 
     public void Initialize(DispatcherQueue dispatcherQueue, MainViewModel viewModel)
@@ -113,7 +109,8 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
 
         // Keeps the refresh timer from bringing the icon back.
         _shellCreateRequested = false;
-        TaskbarIcon.CloseContextMenu();
+        StopStrip();
+        _flyout?.Hide();
         TaskbarIcon.TrayIcon.TryRemove();
     }
 
@@ -134,26 +131,52 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
 
             // H.NotifyIcon 2.5.0-beta.3 still only raises an event for WM_CONTEXTMENU; open the flyout here.
             case KeyboardEvent.ContextMenu:
-                _dispatcherQueue?.TryEnqueue(() => ShowMenu(e.Point));
+                _dispatcherQueue?.TryEnqueue(() => ShowFlyout(e.Point.X, e.Point.Y, fromKeyboard: true));
                 break;
         }
     }
 
-    private void ShowMenu(System.Drawing.Point position)
+    private void ShowFlyoutAtCursor()
     {
-        if (_disposed)
+        if (GetCursorPos(out var point))
+        {
+            _dispatcherQueue?.TryEnqueue(() => ShowFlyout(point.X, point.Y, fromKeyboard: false));
+        }
+    }
+
+    private void ShowFlyout(int x, int y, bool fromKeyboard)
+    {
+        if (_disposed || App.IsExitRequested || _viewModel is not { } viewModel)
         {
             return;
         }
 
         try
         {
-            TaskbarIcon.ShowContextMenu(position);
+            if (_flyout is { } flyout && flyout.IsLight != TrayIconRenderer.IsSystemLightTheme())
+            {
+                flyout.Shutdown();
+                _flyout = null;
+            }
+
+            _flyout ??= new TrayFlyoutWindow(viewModel, RunFlyoutCommand);
+            _flyout.ShowAt(x, y, fromKeyboard);
         }
         catch (Exception ex)
         {
             Log.Error(nameof(TrayIcon), ex);
         }
+    }
+
+    private static void RunFlyoutCommand(string command)
+    {
+        if (command == "exit")
+        {
+            App.ExitApplication();
+            return;
+        }
+
+        App.ShowMainWindow();
     }
 
     private void RefreshTimer_Tick(DispatcherQueueTimer sender, object args)
@@ -174,10 +197,15 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
             return;
         }
 
+        var stripAvailable = _strip?.IsAvailable == true;
         try
         {
             var trayIcon = TaskbarIcon.TrayIcon;
-            if (!trayIcon.IsCreated)
+            if (stripAvailable && trayIcon.IsCreated)
+            {
+                trayIcon.TryRemove();
+            }
+            else if (!stripAvailable && !trayIcon.IsCreated)
             {
                 trayIcon.Create();
             }
@@ -187,15 +215,68 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
             Log.Error(nameof(TrayIcon), $"tray icon re-create failed: {ex.Message}");
         }
 
-        UpdateTrayIcon(force: true);
+        if (!stripAvailable)
+        {
+            UpdateTrayIcon(force: true);
+        }
     }
+
+    /// <summary>Starts or stops the strip per the setting; the tray icon stays until the strip is on screen.</summary>
+    private void SyncStrip()
+    {
+        if (_disposed || !_shellCreateRequested || _viewModel is not { } viewModel || viewModel.UseTaskbarStrip == _strip is not null)
+        {
+            return;
+        }
+
+        if (viewModel.UseTaskbarStrip)
+        {
+            _strip = new TaskbarStrip(viewModel.TaskbarStripState);
+            _strip.AvailabilityChanged += Strip_AvailabilityChanged;
+            _strip.Clicked += Strip_Clicked;
+            _strip.Start();
+            return;
+        }
+
+        StopStrip();
+        HealTrayIcon();
+    }
+
+    private void StopStrip()
+    {
+        if (_strip is { } strip)
+        {
+            _strip = null;
+            strip.AvailabilityChanged -= Strip_AvailabilityChanged;
+            strip.Clicked -= Strip_Clicked;
+            strip.Dispose();
+        }
+    }
+
+    private void Strip_AvailabilityChanged() => _dispatcherQueue?.TryEnqueue(HealTrayIcon);
+
+    private void Strip_Clicked(int x, int y) => _dispatcherQueue?.TryEnqueue(() =>
+    {
+        // The strip never takes activation, so clicking it does not dismiss an open flyout by itself.
+        if (_flyout is { IsOpen: true } flyout)
+        {
+            flyout.Hide();
+            return;
+        }
+
+        ShowFlyout(x, y, fromKeyboard: false);
+    });
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(MainViewModel.UseTaskbarStrip))
+        {
+            _dispatcherQueue?.TryEnqueue(SyncStrip);
+            return;
+        }
+
         if (e.PropertyName is nameof(MainViewModel.TrayIconState)
             or nameof(MainViewModel.TrayTooltipText)
-            or nameof(MainViewModel.CanRefresh)
-            or nameof(MainViewModel.ModelName)
             or null or "")
         {
             if (_dispatcherQueue?.HasThreadAccess == true)
@@ -222,12 +303,7 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
             return;
         }
 
-        DeviceMenuItem.Text = viewModel.HasInitialData ? $"{viewModel.ModelName}: {viewModel.PercentageText}" : "Pulsar Battery";
-        StatusMenuItem.Text = viewModel.HasInitialData ? viewModel.EstimateText
-            : viewModel.NoDeviceFound ? Loc.T("No Pulsar mouse found")
-            : Loc.T("Looking for your mouse");
-        RefreshMenuItem.IsEnabled = viewModel.CanRefresh;
-
+        _strip?.Update(viewModel.TaskbarStripState);
         try
         {
             TaskbarIcon.ToolTipText = viewModel.TrayTooltipText;
@@ -236,14 +312,6 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
         {
             // Explorer can be gone for a moment; the next changed text gets through again.
             Log.Error(nameof(TrayIcon), $"tooltip update failed: {ex.Message}");
-        }
-    }
-
-    private void RefreshBattery()
-    {
-        if (_viewModel is { CanRefresh: true } viewModel)
-        {
-            viewModel.RefreshNow();
         }
     }
 
@@ -309,6 +377,9 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
             _refreshTimer = null;
         }
 
+        StopStrip();
+        _flyout?.Shutdown();
+        _flyout = null;
         try
         {
             TaskbarIcon.Dispose();
@@ -318,6 +389,17 @@ internal sealed partial class TrayIcon : UserControl, IDisposable
             _renderer.Dispose();
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint point);
 
     private sealed class RelayCommand(Action execute) : System.Windows.Input.ICommand
     {

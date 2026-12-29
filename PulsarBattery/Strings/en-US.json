@@ -253,5 +253,10 @@
   "The curve builds up while you use your mouse.": "The curve builds up while you use your mouse.",
   "Latest {0}%, {1}. Lowest {2}%, highest {3}%.": "Latest {0}%, {1}. Lowest {2}%, highest {3}%.",
   "The app records the battery level of your mouse here, even while it runs in the background.": "The app records the battery level of your mouse here, even while it runs in the background.",
-  "All readings exported to {0}.": "All readings exported to {0}."
+  "All readings exported to {0}.": "All readings exported to {0}.",
+  "Open Pulsar Battery": "Open Pulsar Battery",
+  "Taskbar display": "Taskbar display",
+  "The strip is larger and sits next to the clock. Without room for it, the icon appears instead.": "The strip is larger and sits next to the clock. Without room for it, the icon appears instead.",
+  "Icon": "Icon",
+  "Strip": "Strip"
 }

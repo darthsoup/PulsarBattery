@@ -40,6 +40,7 @@
     <Compile Include="..\PulsarBattery\Services\SettingsStore.cs" Link="App\SettingsStore.cs" />
     <Compile Include="..\PulsarBattery\Services\HistoryStore.cs" Link="App\HistoryStore.cs" />
     <Compile Include="..\PulsarBattery\Services\PulsarBatteryReader.cs" Link="App\PulsarBatteryReader.cs" />
+    <Compile Include="..\PulsarBattery\Services\TaskbarStripLayout.cs" Link="App\TaskbarStripLayout.cs" />
     <Compile Include="..\PulsarBattery\Services\SelfInstallService.cs" Link="App\SelfInstallService.cs" />
     <Compile Include="..\PulsarBattery\Services\StartupRegistrationService.cs" Link="App\StartupRegistrationService.cs" />
     <Compile Include="..\PulsarBattery\Services\SingleInstance.cs" Link="App\SingleInstance.cs" />

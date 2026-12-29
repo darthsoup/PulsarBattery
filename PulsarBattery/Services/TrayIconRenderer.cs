@@ -371,7 +371,7 @@ internal sealed class TrayIconRenderer : IDisposable
         return size > 0 ? size : 16;
     }
 
-    private static bool IsSystemLightTheme()
+    internal static bool IsSystemLightTheme()
     {
         try
         {

@@ -253,5 +253,10 @@
   "The curve builds up while you use your mouse.": "Die Kurve entsteht, während du deine Maus benutzt.",
   "Latest {0}%, {1}. Lowest {2}%, highest {3}%.": "Zuletzt {0} %, {1}. Minimum {2} %, Maximum {3} %.",
   "The app records the battery level of your mouse here, even while it runs in the background.": "Hier zeichnet die App den Akkustand deiner Maus auf, auch im Hintergrund.",
-  "All readings exported to {0}.": "Alle Messwerte nach {0} exportiert."
+  "All readings exported to {0}.": "Alle Messwerte nach {0} exportiert.",
+  "Open Pulsar Battery": "Pulsar Battery öffnen",
+  "Taskbar display": "Anzeige in der Taskleiste",
+  "The strip is larger and sits next to the clock. Without room for it, the icon appears instead.": "Der Streifen ist größer und sitzt neben dem Infobereich. Fehlt der Platz dafür, erscheint stattdessen das Symbol.",
+  "Icon": "Symbol",
+  "Strip": "Streifen"
 }
