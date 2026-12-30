@@ -93,6 +93,23 @@ public sealed class Legacy17DpiCodecTests
         Assert.Null(Legacy17DpiCodec.DecodeStage(sensor, encoded));
     }
 
+    [Theory]
+    [InlineData(0, 6, 1)]
+    [InlineData(5, 6, 6)]
+    [InlineData(6, 6, 6)]
+    [InlineData(7, 6, null)]
+    [InlineData(0, 1, 1)]
+    [InlineData(0, 0, null)]
+    [InlineData(null, 6, null)]
+    public void TheRegisterOfTheActiveStageCountsFromZero(int? register, int stageCount, int? expected) =>
+        Assert.Equal(expected, Legacy17DpiCodec.DecodeActiveStage((byte?)register, stageCount));
+
+    [Theory]
+    [InlineData(1, "0055")]
+    [InlineData(6, "0550")]
+    public void TheFirstStageIsWrittenAsZero(int stage, string expected) =>
+        Assert.Equal(expected, Convert.ToHexString(Legacy17DpiCodec.EncodeActiveStage(stage)));
+
     [Fact]
     public void StageAddressesUseStandardAndExtendedRegions()
     {

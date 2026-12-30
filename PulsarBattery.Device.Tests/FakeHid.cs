@@ -152,14 +152,32 @@ internal sealed class FakeLegacyMouse : FakeMouse
         set => SetPair(0x0002, value);
     }
 
+    /// <summary>Counted from 1 as in the app; the memory counts from 0.</summary>
     public byte ActiveStage
     {
+        set => StageRegister = (byte)(value - 1);
+    }
+
+    public byte StageRegister
+    {
+        get => _eeprom[StageAddress];
         set => SetPair(StageAddress, value);
     }
 
+    /// <summary>The address of every write that reached the memory, in order.</summary>
+    public List<int> Writes { get; } = [];
+
+    /// <summary>Writes to this address get lost.</summary>
+    public int? BrokenAddress { get; set; }
+
     public byte[] CopyEeprom() => [.. _eeprom];
 
+    public void Load(string hex) => Convert.FromHexString(hex).CopyTo(_eeprom, 0);
+
     public int ReadDpi(int stage, int step) => (_eeprom[DpiAddress + ((stage - 1) * 4)] + 1) * step;
+
+    /// <summary>What the pointer runs on: a real X2 CrazyLight follows a new value of its active stage at once.</summary>
+    public int ReadLiveDpi(int step) => ReadDpi(StageRegister + 1, step);
 
     public override void Receive(ReadOnlySpan<byte> packet, FakeHidStream stream)
     {
@@ -198,7 +216,8 @@ internal sealed class FakeLegacyMouse : FakeMouse
             case Legacy17Protocol.CmdGetEeprom when Online:
                 _eeprom.AsSpan(address, packet[5]).CopyTo(reply.AsSpan(6));
                 break;
-            case Legacy17Protocol.CmdSetEeprom when Online:
+            case Legacy17Protocol.CmdSetEeprom when Online && address != BrokenAddress:
+                Writes.Add(address);
                 packet.Slice(6, packet[5]).CopyTo(_eeprom.AsSpan(address));
                 packet[..16].CopyTo(reply);
                 break;
