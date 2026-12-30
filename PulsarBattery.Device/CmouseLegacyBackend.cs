@@ -220,7 +220,6 @@ public sealed class CmouseLegacyBackend : IHidBackend
 
             var pollingCode = DecodeCheckedValue(core, 0);
             var stageCount = DecodeCheckedValue(core, 2);
-            var activeStage = DecodeCheckedValue(core, 4);
             var lodCode = DecodeCheckedValue(lod, 0);
             var debounce = DecodeCheckedValue(advanced, 0);
             var motionSync = DecodeCheckedValue(advanced, 2);
@@ -231,11 +230,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
             var configuredStageCount = stageCount is >= 1 and <= DpiStageCount
                 ? stageCount.Value
                 : (byte?)null;
-            var validActiveStage = activeStage is >= 1
-                && configuredStageCount is byte count
-                && activeStage <= count
-                    ? activeStage
-                    : null;
+            var activeStage = Legacy17DpiCodec.DecodeActiveStage(DecodeCheckedValue(core, 4), configuredStageCount ?? 0);
             var validDebounce = debounce is <= 15 ? debounce : null;
             var decodedSleepSeconds = sleepUnits is > 0
                 ? sleepUnits.Value * 10
@@ -245,7 +240,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 : (int?)null;
 
             int? dpi = null;
-            if (validActiveStage is byte stage)
+            if (activeStage is int stage)
             {
                 var dpiAddress = Legacy17DpiCodec.StageAddress(context.Profile.Sensor, stage - 1);
                 var dpiBlock = ReadBlock(
@@ -264,7 +259,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 DebounceMs: validDebounce,
                 MotionSync: DecodeBoolean(motionSync),
                 Dpi: dpi,
-                DpiStage: validActiveStage,
+                DpiStage: activeStage,
                 LodMm10: lodCode is byte rawLod
                     ? DecodeLodMm10(context.Profile, rawLod)
                     : null,
@@ -378,7 +373,12 @@ public sealed class CmouseLegacyBackend : IHidBackend
                         return BoolResult.False;
                     }
 
-                    applied.Add(operation);
+                    // A corrected stage stays when the value after it fails: undoing it could undo a press of the DPI button.
+                    if (operation.Address != AddrCurrentDpi)
+                    {
+                        applied.Add(operation);
+                    }
+
                     attempted = null;
                 }
 
@@ -1061,11 +1061,9 @@ public sealed class CmouseLegacyBackend : IHidBackend
 
         if (changes.Dpi is int dpi)
         {
-            var activeStage = DecodeCheckedValue(ReadBlock(context, AddrCurrentDpi, 2, debug), 0);
-            if (changes.GetDpiTargetStage(activeStage) is not int targetStage
-                || configuredStageCount is not byte stageCount
-                || targetStage < 1
-                || targetStage > stageCount)
+            var register = DecodeCheckedValue(ReadBlock(context, AddrCurrentDpi, 2, debug), 0);
+            var activeStage = Legacy17DpiCodec.DecodeActiveStage(register, configuredStageCount ?? 0);
+            if (changes.GetDpiTargetStage(activeStage) is not int targetStage)
             {
                 return null;
             }
@@ -1074,6 +1072,12 @@ public sealed class CmouseLegacyBackend : IHidBackend
             if (dpiBlock is null)
             {
                 return null;
+            }
+
+            // Only for a register that is one behind the last stage, see DecodeActiveStage.
+            if (register != targetStage - 1)
+            {
+                desired.Add((AddrCurrentDpi, Legacy17DpiCodec.EncodeActiveStage(targetStage)));
             }
 
             desired.Add((
@@ -1087,7 +1091,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 return null;
             }
 
-            desired.Add((AddrCurrentDpi, Legacy17Protocol.EncodeCheckedValue((byte)stage)));
+            desired.Add((AddrCurrentDpi, Legacy17DpiCodec.EncodeActiveStage(stage)));
         }
 
         var operations = new List<WriteOperation>();

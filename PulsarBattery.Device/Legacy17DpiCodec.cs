@@ -55,6 +55,13 @@ internal static class Legacy17DpiCodec
             : (ushort)(StandardDpiAddress + (zeroBasedStage * 4));
     }
 
+    /// <summary>The mouse counts its stages from 0, the app from 1. Null when the register names no stage.</summary>
+    public static int? DecodeActiveStage(byte? register, int stageCount) =>
+        // Releases up to 0.5.4 counted from 1 here too, which left a mouse on its last stage one behind it.
+        stageCount > 0 && register is byte index && index <= stageCount ? Math.Min(index + 1, stageCount) : null;
+
+    public static byte[] EncodeActiveStage(int stage) => Legacy17Protocol.EncodeCheckedValue((byte)(stage - 1));
+
     public static byte[]? EncodeStage(Legacy17SensorKind sensor, int dpi)
     {
         if (!TryEncodeScalar(sensor, dpi, out var raw, out var exponent))

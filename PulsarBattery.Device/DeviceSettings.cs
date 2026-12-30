@@ -4,7 +4,7 @@ namespace PulsarBattery.Device;
 /// On-device configuration. Null means the protocol does not expose the value; in
 /// <c>ApplySettings</c> requests it means "leave unchanged".
 /// </summary>
-/// <param name="DpiStage">The active stage. In a write request that also has a Dpi: the stage this value was shown for.</param>
+/// <param name="DpiStage">The active stage, counted from 1. In a write request that also has a Dpi: the stage this value was shown for.</param>
 /// <param name="SleepSeconds">Idle delay before sleep; stored on-device in 10-second units.</param>
 public sealed record DeviceSettings(
     int? PollingRateHz = null,

@@ -46,7 +46,7 @@ Both polling loops read the device independently. That is intentional, and `Glob
 ### Adding a device backend
 1. Implement `IHidBackend` in `PulsarBattery.Device`.
 2. Register it in `DeviceRegistry.CreateBackends()` (order = probe order until one has answered).
-3. A DPI write names its stage in `DeviceSettings.DpiStage`; refuse it when another stage is active, because the button on the mouse may have switched since the last read. The Sonix write cannot name a stage, so its stage is read right before and after, and a change counts as a failure. A value only counts once two readings of value and stage in a row agree.
+3. A DPI write names its stage in `DeviceSettings.DpiStage`; refuse it when another stage is active, because the button on the mouse may have switched since the last read. The Sonix write cannot name a stage, so its stage is read right before and after, and a change counts as a failure. A value only counts once two readings of value and stage in a row agree. Stages count from 1 everywhere above the backends; the 17-byte protocol stores the active one from 0, and only `Legacy17DpiCodec.DecodeActiveStage` and `EncodeActiveStage` convert. A value written to the active stage is live at once, so do not write the stage again: it would undo a press of the button.
 4. Name the same `DeviceTarget` in every status and settings snapshot of one connection, and ask the `preferred` one first.
 
 ### Settings & storage
