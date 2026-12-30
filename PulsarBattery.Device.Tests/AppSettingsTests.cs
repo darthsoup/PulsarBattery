@@ -73,6 +73,7 @@ public sealed class AppSettingsTests
             EnableBeeps = false,
             PlayAlarmOnAllAudioDevices = true,
             ShowBatteryInTray = false,
+            UseTaskbarStrip = true,
         };
 
         Assert.Equal(settings, AppSettings.Sanitize(settings));
@@ -97,6 +98,7 @@ public sealed class AppSettingsTests
             Language = "de-DE",
             Theme = AppSettings.DarkTheme,
             Window = new WindowPlacement(1, 2, 800, 600, IsMaximized: true),
+            UseTaskbarStrip = true,
         };
         var complete = ToJson(customized);
         var defaults = ToJson(new AppSettings());

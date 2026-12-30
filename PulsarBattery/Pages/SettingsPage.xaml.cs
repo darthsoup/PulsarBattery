@@ -196,6 +196,11 @@ public sealed partial class SettingsPage : Page
                 MinimizeToTrayToggle.IsOn = viewModel.MinimizeToTrayOnClose;
             if (Changed(nameof(MainViewModel.ShowBatteryInTray)))
                 ShowBatteryInTrayToggle.IsOn = viewModel.ShowBatteryInTray;
+            if (Changed(nameof(MainViewModel.UseTaskbarStrip)))
+            {
+                TaskbarDisplayPicker.SelectedValue = viewModel.UseTaskbarStrip ? 1 : 0;
+                ShowBatteryInTrayCard.IsEnabled = !viewModel.UseTaskbarStrip;
+            }
         }
         finally
         {
@@ -255,6 +260,14 @@ public sealed partial class SettingsPage : Page
         if (!_isUpdatingSettings && ViewModel is { } viewModel)
         {
             viewModel.Theme = Themes[index];
+        }
+    }
+
+    private void TaskbarDisplayPicker_SelectionRequested(object? sender, int index)
+    {
+        if (!_isUpdatingSettings && ViewModel is { } viewModel)
+        {
+            viewModel.UseTaskbarStrip = index == 1;
         }
     }
 
@@ -363,6 +376,13 @@ public sealed partial class SettingsPage : Page
             Loc.T("Runs in the background as soon as you sign in."));
         Label(MinimizeToTrayCard, MinimizeToTrayToggle, Loc.T("Keep running when the window is closed"),
             Loc.T("The app stays next to the clock and keeps warning you. When this is off, closing the window exits the app."));
+        Label(TaskbarDisplayCard, TaskbarDisplayPicker, Loc.T("Taskbar display"),
+            Loc.T("The strip is larger and sits next to the clock. Without room for it, the icon appears instead."));
+        TaskbarDisplayPicker.SetOptions(
+        [
+            new SegmentOption(0, Loc.T("Icon")),
+            new SegmentOption(1, Loc.T("Strip")),
+        ]);
         Label(ShowBatteryInTrayCard, ShowBatteryInTrayToggle, Loc.T("Battery level next to the clock"),
             Loc.T("Shows the percentage instead of the app logo. No icon? Drag it out of the menu behind the arrow."));
 

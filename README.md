@@ -13,7 +13,7 @@ Pulsar Battery is a small Windows app that keeps an eye on the battery of your P
 
 ## Features
 
-- **Battery at a glance**: charge, charging state and estimated time left on the dashboard, and the percentage in the tray icon.
+- **Battery at a glance**: charge, charging state and estimated time left on the dashboard, and the percentage in the tray icon. A larger taskbar strip can take the place of the icon.
 - **Low battery warnings**: a Windows notification and an alarm sound, with a second threshold for the moment you lock Windows. Each can be turned off. You can use your own sound and play it on all audio outputs at once.
 - **History**: charts of the last weeks and an export of all readings as CSV.
 - **Mouse settings**: DPI stages, polling rate and more, read from the mouse and written back to it.

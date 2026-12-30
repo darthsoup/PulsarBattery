@@ -14,6 +14,7 @@ internal sealed record WindowPlacement(int X, int Y, int Width, int Height, bool
 /// <param name="Language">Locale override (e.g. "de-DE"); null means follow the system language.</param>
 /// <param name="Theme">"light" or "dark"; null means follow the Windows app mode.</param>
 /// <param name="UntestedNoticeClosedFor">Model whose notice on the mouse page the user has closed.</param>
+/// <param name="UseTaskbarStrip">True shows the taskbar strip; the tray icon then only appears when the strip cannot.</param>
 internal sealed record AppSettings(
     double PollIntervalMinutes = 1.0,
     double LogIntervalMinutes = 5.0,
@@ -29,7 +30,8 @@ internal sealed record AppSettings(
     string? Language = null,
     string? Theme = null,
     WindowPlacement? Window = null,
-    string? UntestedNoticeClosedFor = null)
+    string? UntestedNoticeClosedFor = null,
+    bool UseTaskbarStrip = false)
 {
     public const string LightTheme = "light";
     public const string DarkTheme = "dark";

@@ -17,6 +17,7 @@ public sealed partial class MainViewModel
     private double _alertCooldownMinutes;
     private bool _minimizeToTrayOnClose;
     private bool _showBatteryInTray;
+    private bool _useTaskbarStrip;
     private bool _startWithWindows;
     private string? _lowBatterySoundPath;
     private string? _theme;
@@ -33,6 +34,7 @@ public sealed partial class MainViewModel
         _alertCooldownMinutes = settings.AlertCooldownMinutes;
         _minimizeToTrayOnClose = settings.MinimizeToTrayOnClose;
         _showBatteryInTray = settings.ShowBatteryInTray;
+        _useTaskbarStrip = settings.UseTaskbarStrip;
         _lowBatterySoundPath = settings.LowBatterySoundPath;
         _theme = settings.Theme;
 
@@ -181,6 +183,18 @@ public sealed partial class MainViewModel
             {
                 AppSettingsService.Update(settings => settings with { ShowBatteryInTray = value });
                 NotifyTrayProperties();
+            }
+        }
+    }
+
+    public bool UseTaskbarStrip
+    {
+        get => _useTaskbarStrip;
+        set
+        {
+            if (SetProperty(ref _useTaskbarStrip, value))
+            {
+                AppSettingsService.Update(settings => settings with { UseTaskbarStrip = value });
             }
         }
     }
