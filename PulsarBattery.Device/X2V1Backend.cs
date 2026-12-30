@@ -250,6 +250,7 @@ public sealed class X2V1Backend : IHidBackend
 
     // EEPROM addresses. Every entry is a value/check pair except the DPI blocks (4 bytes per stage).
     private const ushort AddrSysConfig = 0x0000;   // rate, stage count, active stage
+    private const ushort AddrActiveStage = 0x0004;
     private const ushort AddrLod = 0x000A;
     private const ushort AddrDpiPair1 = 0x000C;    // stages 1+2; +8 per further pair
     private const int DpiRecordLength = 4;
@@ -359,7 +360,7 @@ public sealed class X2V1Backend : IHidBackend
             var lod = ReadEepromPairs(writer, reader, transport, AddrLod, 1, debug);
 
             var stageCount = GetDpiStageCount(sys);
-            int? activeStage = sys is not null && sys[2] >= 1 && sys[2] <= stageCount ? sys[2] : null;
+            var activeStage = Legacy17DpiCodec.DecodeActiveStage(sys?[2], stageCount);
             int? dpi = null;
             if (activeStage is int stage)
             {
@@ -556,7 +557,12 @@ public sealed class X2V1Backend : IHidBackend
                     return false;
                 }
 
-                applied.Add(operation);
+                // A corrected stage stays when the value after it fails, as in CmouseLegacyBackend.
+                if (operation.Address != AddrActiveStage)
+                {
+                    applied.Add(operation);
+                }
+
                 attempted = null;
             }
 
@@ -741,17 +747,15 @@ public sealed class X2V1Backend : IHidBackend
             }
 
             operations.Add(new WriteOperation(
-                (ushort)(AddrSysConfig + 4),
-                Legacy17Protocol.EncodeCheckedValue((byte)stage),
+                AddrActiveStage,
+                Legacy17DpiCodec.EncodeActiveStage(stage),
                 Legacy17Protocol.EncodeCheckedValue(sys[2])));
         }
 
         if (changes.Dpi is int dpi)
         {
             if (sys is null
-                || changes.GetDpiTargetStage(sys[2]) is not int targetStage
-                || targetStage < 1
-                || targetStage > GetDpiStageCount(sys))
+                || changes.GetDpiTargetStage(Legacy17DpiCodec.DecodeActiveStage(sys[2], GetDpiStageCount(sys))) is not int targetStage)
             {
                 return null;
             }
@@ -776,6 +780,16 @@ public sealed class X2V1Backend : IHidBackend
             desired[1] = raw;
             desired[2] = 0x00;
             desired[3] = Legacy17Protocol.Checksum(desired.AsSpan(0, 3));
+
+            // Only for a register that is one behind the last stage, see DecodeActiveStage.
+            if (sys[2] != stageIndex)
+            {
+                operations.Add(new WriteOperation(
+                    AddrActiveStage,
+                    Legacy17DpiCodec.EncodeActiveStage(targetStage),
+                    Legacy17Protocol.EncodeCheckedValue(sys[2])));
+            }
+
             operations.Add(new WriteOperation(blockAddress, desired, original));
         }
 
