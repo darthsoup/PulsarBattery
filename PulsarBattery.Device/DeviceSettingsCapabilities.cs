@@ -58,6 +58,8 @@ public sealed record DeviceSettingsCapabilities(
         field != DeviceSettingField.None && (Writable & field) == field;
 }
 
+/// <param name="Target">The mouse the values belong to; an edit made from them may only be written there.</param>
 public sealed record DeviceSettingsSnapshot(
     DeviceSettings Values,
-    DeviceSettingsCapabilities Capabilities);
+    DeviceSettingsCapabilities Capabilities,
+    DeviceTarget Target);

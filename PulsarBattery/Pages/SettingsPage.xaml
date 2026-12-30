@@ -4,18 +4,12 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:PulsarBattery.Controls"
-    xmlns:local="using:PulsarBattery.Pages"
     xmlns:settingscontrols="using:CommunityToolkit.WinUI.Controls"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
     <Page.Resources>
-        <Style x:Key="SettingsSectionHeaderStyle" TargetType="controls:TranslatedTextBlock">
-            <Setter Property="TextStyle" Value="{ThemeResource BodyStrongTextBlockStyle}" />
-            <Setter Property="Margin" Value="0,0,0,4" />
-        </Style>
-
         <!-- WindowsAppSDK has no DefaultNumberBoxStyle resource.
              Minimum and Maximum stay local because they differ per box. -->
         <Style x:Key="SettingsNumberBoxStyle" TargetType="NumberBox">
@@ -23,11 +17,37 @@
             <Setter Property="SpinButtonPlacementMode" Value="Compact" />
             <Setter Property="SmallChange" Value="1" />
         </Style>
+
+        <!-- The minimum width keeps all number boxes in one column; their accessible names include the unit. -->
+        <Style x:Key="UnitStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+            <Setter Property="MinWidth" Value="28" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+        </Style>
     </Page.Resources>
 
     <ScrollViewer x:Name="RootScrollViewer"
-                  IsTabStop="True"
-                  HorizontalScrollBarVisibility="Disabled">
+                  HorizontalScrollBarVisibility="Disabled"
+                  LostFocus="RootScrollViewer_LostFocus">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState x:Name="WideLayout">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="680" />
+                    </VisualState.StateTriggers>
+                </VisualState>
+                <VisualState x:Name="NarrowLayout">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="0" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="RootGrid.Padding" Value="16,16,16,24" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
         <Grid x:Name="RootGrid"
               Padding="32,24,32,32"
               Background="Transparent"
@@ -38,174 +58,159 @@
                      keeping the optical gap consistent with the other sections. -->
                 <controls:TranslatedTextBlock Text="Settings"
                                               TextStyle="{ThemeResource TitleTextBlockStyle}"
+                                              AutomationProperties.HeadingLevel="Level1"
                                               Margin="0,0,0,-8" />
+
+                <StackPanel Spacing="4">
+                    <controls:TranslatedTextBlock Text="Battery warnings"
+                                                  Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+                    <!-- Every InfoBar binds Visibility to IsOpen so a closed one consumes no spacing. -->
+                    <InfoBar x:Name="NotificationsBlockedInfoBar"
+                             Severity="Warning"
+                             IsClosable="False"
+                             Visibility="{x:Bind NotificationsBlockedInfoBar.IsOpen, Mode=OneWay}">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="OpenNotificationSettingsButton" Click="OpenNotificationSettings_Click" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+
+                    <settingscontrols:SettingsCard x:Name="AlertThresholdUnlockedCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xEBA2;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <NumberBox x:Name="AlertThresholdUnlockedNumberBox"
+                                       Minimum="0"
+                                       Maximum="100"
+                                       ValueChanged="SettingsNumberBox_ValueChanged"
+                                       Style="{StaticResource SettingsNumberBoxStyle}" />
+                            <TextBlock Text="%" Style="{StaticResource UnitStyle}" />
+                        </StackPanel>
+                    </settingscontrols:SettingsCard>
+
+                    <settingscontrols:SettingsCard x:Name="AlertThresholdLockedCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE72E;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <NumberBox x:Name="AlertThresholdLockedNumberBox"
+                                       Minimum="0"
+                                       Maximum="100"
+                                       ValueChanged="SettingsNumberBox_ValueChanged"
+                                       Style="{StaticResource SettingsNumberBoxStyle}" />
+                            <TextBlock Text="%" Style="{StaticResource UnitStyle}" />
+                        </StackPanel>
+                    </settingscontrols:SettingsCard>
+
+                    <settingscontrols:SettingsCard x:Name="AlertCooldownCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE8EE;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <NumberBox x:Name="AlertCooldownNumberBox"
+                                       Minimum="0"
+                                       Maximum="1440"
+                                       ValueChanged="SettingsNumberBox_ValueChanged"
+                                       Style="{StaticResource SettingsNumberBoxStyle}" />
+                            <TextBlock x:Name="AlertCooldownUnit" Style="{StaticResource UnitStyle}" />
+                        </StackPanel>
+                    </settingscontrols:SettingsCard>
+
+                    <settingscontrols:SettingsExpander x:Name="AlarmSoundExpander">
+                        <!-- The chevron makes the header 42 px narrower than the cards. This wraps its switch at the same
+                             window width as theirs; the rows inside have the full width, so they get the default back. -->
+                        <settingscontrols:SettingsExpander.Resources>
+                            <x:Double x:Key="SettingsCardWrapThreshold">434</x:Double>
+                        </settingscontrols:SettingsExpander.Resources>
+                        <settingscontrols:SettingsExpander.HeaderIcon>
+                            <FontIcon Glyph="&#xE767;" />
+                        </settingscontrols:SettingsExpander.HeaderIcon>
+                        <ToggleSwitch x:Name="EnableBeepsToggle" Toggled="SettingsToggle_Toggled" />
+                        <settingscontrols:SettingsExpander.Items>
+                            <settingscontrols:SettingsCard x:Name="AlertSoundCard">
+                                <settingscontrols:SettingsCard.Resources>
+                                    <x:Double x:Key="SettingsCardWrapThreshold">476</x:Double>
+                                </settingscontrols:SettingsCard.Resources>
+                                <settingscontrols:SettingsCard.Description>
+                                    <TextBlock x:Name="AlertSoundText" />
+                                </settingscontrols:SettingsCard.Description>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ChooseSoundButton" Click="ChooseSound_Click" />
+                                    <Button x:Name="ResetSoundButton" Click="ResetSound_Click" />
+                                </StackPanel>
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="PlayAlarmOnAllAudioDevicesCard">
+                                <settingscontrols:SettingsCard.Resources>
+                                    <x:Double x:Key="SettingsCardWrapThreshold">476</x:Double>
+                                </settingscontrols:SettingsCard.Resources>
+                                <ToggleSwitch x:Name="PlayAlarmOnAllAudioDevicesToggle" Toggled="SettingsToggle_Toggled" />
+                            </settingscontrols:SettingsCard>
+                        </settingscontrols:SettingsExpander.Items>
+                    </settingscontrols:SettingsExpander>
+
+                    <settingscontrols:SettingsCard x:Name="TestWarningCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xEA8F;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <Button x:Name="SendTestWarningButton" Click="SendTestWarning_Click" />
+                    </settingscontrols:SettingsCard>
+
+                    <InfoBar x:Name="TestResultInfoBar"
+                             CloseButtonClick="TestResultInfoBar_CloseButtonClick"
+                             Visibility="{x:Bind TestResultInfoBar.IsOpen, Mode=OneWay}" />
+                </StackPanel>
 
                 <StackPanel Spacing="4">
                     <controls:TranslatedTextBlock Text="Monitoring"
                                                   Style="{StaticResource SettingsSectionHeaderStyle}" />
 
                     <settingscontrols:SettingsCard x:Name="PollIntervalCard">
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE916;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
                             <NumberBox x:Name="PollIntervalNumberBox"
                                        Minimum="1"
                                        Maximum="120"
                                        ValueChanged="SettingsNumberBox_ValueChanged"
                                        Style="{StaticResource SettingsNumberBoxStyle}" />
-                            <controls:TranslatedTextBlock Text="min"
-                                                          TextStyle="{ThemeResource CaptionTextBlockStyle}"
-                                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                          VerticalAlignment="Center" />
+                            <TextBlock x:Name="PollIntervalUnit" Style="{StaticResource UnitStyle}" />
                         </StackPanel>
                     </settingscontrols:SettingsCard>
 
                     <settingscontrols:SettingsCard x:Name="LogIntervalCard">
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE81C;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
                             <NumberBox x:Name="LogIntervalNumberBox"
                                        Minimum="1"
                                        Maximum="240"
                                        ValueChanged="SettingsNumberBox_ValueChanged"
                                        Style="{StaticResource SettingsNumberBoxStyle}" />
-                            <controls:TranslatedTextBlock Text="min"
-                                                          TextStyle="{ThemeResource CaptionTextBlockStyle}"
-                                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                          VerticalAlignment="Center" />
+                            <TextBlock x:Name="LogIntervalUnit" Style="{StaticResource UnitStyle}" />
                         </StackPanel>
                     </settingscontrols:SettingsCard>
                 </StackPanel>
 
                 <StackPanel Spacing="4">
-                    <controls:TranslatedTextBlock Text="Notifications"
+                    <controls:TranslatedTextBlock Text="Appearance"
                                                   Style="{StaticResource SettingsSectionHeaderStyle}" />
 
-                    <settingscontrols:SettingsExpander x:Name="LowBatteryExpander">
-                        <settingscontrols:SettingsExpander.Items>
-                            <settingscontrols:SettingsCard x:Name="AlertThresholdUnlockedCard">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <NumberBox x:Name="AlertThresholdUnlockedNumberBox"
-                                               Minimum="1"
-                                               Maximum="100"
-                                               ValueChanged="SettingsNumberBox_ValueChanged"
-                                               Style="{StaticResource SettingsNumberBoxStyle}" />
-                                    <TextBlock Text="%"
-                                               Style="{ThemeResource CaptionTextBlockStyle}"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               VerticalAlignment="Center" />
-                                </StackPanel>
-                            </settingscontrols:SettingsCard>
-
-                            <settingscontrols:SettingsCard x:Name="AlertThresholdLockedCard">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <NumberBox x:Name="AlertThresholdLockedNumberBox"
-                                               Minimum="1"
-                                               Maximum="100"
-                                               ValueChanged="SettingsNumberBox_ValueChanged"
-                                               Style="{StaticResource SettingsNumberBoxStyle}" />
-                                    <TextBlock Text="%"
-                                               Style="{ThemeResource CaptionTextBlockStyle}"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               VerticalAlignment="Center" />
-                                </StackPanel>
-                            </settingscontrols:SettingsCard>
-
-                            <settingscontrols:SettingsCard x:Name="AlertCooldownCard">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <NumberBox x:Name="AlertCooldownNumberBox"
-                                               Minimum="0"
-                                               Maximum="1440"
-                                               ValueChanged="SettingsNumberBox_ValueChanged"
-                                               Style="{StaticResource SettingsNumberBoxStyle}" />
-                                    <controls:TranslatedTextBlock Text="min"
-                                                                  TextStyle="{ThemeResource CaptionTextBlockStyle}"
-                                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                                  VerticalAlignment="Center" />
-                                </StackPanel>
-                            </settingscontrols:SettingsCard>
-
-                            <settingscontrols:SettingsCard x:Name="EnableBeepsCard">
-                                <ToggleSwitch x:Name="EnableBeepsToggle"
-                                              Toggled="SettingsToggle_Toggled" />
-                            </settingscontrols:SettingsCard>
-
-                            <settingscontrols:SettingsCard x:Name="PlayAlarmOnAllAudioDevicesCard">
-                                <ToggleSwitch x:Name="PlayAlarmOnAllAudioDevicesToggle"
-                                              Toggled="SettingsToggle_Toggled" />
-                            </settingscontrols:SettingsCard>
-
-                            <settingscontrols:SettingsCard x:Name="AlertSoundCard">
-                                <StackPanel Spacing="8" MaxWidth="360">
-                                    <!-- Read-only TextBox rather than a trimmed TextBlock so the
-                                         path stays scrollable, selectable and copyable. -->
-                                    <TextBox x:Name="AlertSoundPathTextBox"
-                                             Text="{x:Bind ViewModel.LowBatterySoundDisplay, Mode=OneWay}"
-                                             ToolTipService.ToolTip="{x:Bind ViewModel.LowBatterySoundDisplay, Mode=OneWay}"
-                                             IsReadOnly="True"
-                                             TextWrapping="NoWrap"
-                                             MinWidth="160"
-                                             HorizontalAlignment="Stretch" />
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Button x:Name="ChooseSoundButton" Click="ChooseLowBatterySound_Click" />
-                                        <Button x:Name="ClearSoundButton" Click="ClearLowBatterySound_Click" />
-                                    </StackPanel>
-                                </StackPanel>
-                            </settingscontrols:SettingsCard>
-                        </settingscontrols:SettingsExpander.Items>
-                    </settingscontrols:SettingsExpander>
-
-                    <settingscontrols:SettingsCard x:Name="QuickActionsCard" ContentAlignment="Left">
-                        <StackPanel Spacing="8">
-                            <StackPanel Spacing="8" HorizontalAlignment="Left">
-                                <Button x:Name="SendLowBatteryTestButton"
-                                        Click="SendLowBatteryTest_Click"
-                                        Style="{ThemeResource AccentButtonStyle}" />
-                                <Button x:Name="RefreshBatteryStatusButton"
-                                        Click="RefreshBatteryStatus_Click" />
-                            </StackPanel>
-                            <StackPanel Spacing="2">
-                                <TextBlock Text="{x:Bind ViewModel.StatusText, Mode=OneWay}"
-                                           TextWrapping="Wrap"
-                                           Style="{ThemeResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind ViewModel.LastUpdatedText, Mode=OneWay}"
-                                           Style="{ThemeResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </StackPanel>
-                        </StackPanel>
+                    <settingscontrols:SettingsCard x:Name="ThemeCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE790;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <controls:SegmentedPicker x:Name="ThemePicker"
+                                                  MinWidth="240"
+                                                  SelectionRequested="ThemePicker_SelectionRequested" />
                     </settingscontrols:SettingsCard>
-                </StackPanel>
-
-                <StackPanel Spacing="4">
-                    <controls:TranslatedTextBlock Text="Window behavior"
-                                                  Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-                    <settingscontrols:SettingsCard x:Name="MinimizeToTrayCard">
-                        <ToggleSwitch x:Name="MinimizeToTrayToggle"
-                                      Toggled="SettingsToggle_Toggled" />
-                    </settingscontrols:SettingsCard>
-
-                    <settingscontrols:SettingsCard x:Name="ShowBatteryInTrayCard">
-                        <ToggleSwitch x:Name="ShowBatteryInTrayToggle"
-                                      Toggled="SettingsToggle_Toggled" />
-                    </settingscontrols:SettingsCard>
-
-                    <settingscontrols:SettingsCard x:Name="StartWithWindowsCard">
-                        <!-- A binding's initial push also raises Toggled, so this state is
-                             synchronized in code while the lifecycle guard is armed. -->
-                        <ToggleSwitch x:Name="StartWithWindowsToggle"
-                                      Toggled="StartWithWindowsToggle_Toggled" />
-                    </settingscontrols:SettingsCard>
-
-                    <InfoBar x:Name="InstallInfoBar"
-                             IsOpen="False"
-                             Visibility="{x:Bind local:SettingsPage.BoolToVisibility(InstallInfoBar.IsOpen), Mode=OneWay}"
-                             IsClosable="True"
-                             Margin="0,8,0,0" />
-                </StackPanel>
-
-                <StackPanel Spacing="4">
-                    <controls:TranslatedTextBlock Text="Language"
-                                                  Style="{StaticResource SettingsSectionHeaderStyle}" />
 
                     <settingscontrols:SettingsCard x:Name="LanguageCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xF2B7;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
                         <!-- "auto" distinguishes an intentional system-language choice from a
                              teardown event with no selection. Language names are endonyms. -->
                         <ComboBox x:Name="LanguageComboBox"
@@ -216,32 +221,94 @@
                             <ComboBoxItem Content="Deutsch" Tag="de-DE" />
                         </ComboBox>
                     </settingscontrols:SettingsCard>
+
+                    <InfoBar x:Name="RestartInfoBar"
+                             IsClosable="False"
+                             Visibility="{x:Bind RestartInfoBar.IsOpen, Mode=OneWay}">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="RestartButton" Click="Restart_Click" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                    <controls:TranslatedTextBlock Text="Window and startup"
+                                                  Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+                    <settingscontrols:SettingsCard x:Name="StartWithWindowsCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE7E8;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <!-- A binding's initial push also raises Toggled, so this state is
+                             synchronized in code while the lifecycle guard is armed. -->
+                        <ToggleSwitch x:Name="StartWithWindowsToggle" Toggled="StartWithWindowsToggle_Toggled" />
+                    </settingscontrols:SettingsCard>
+
+                    <InfoBar x:Name="StartupInfoBar"
+                             CloseButtonClick="StartupInfoBar_CloseButtonClick"
+                             Visibility="{x:Bind StartupInfoBar.IsOpen, Mode=OneWay}" />
+
+                    <settingscontrols:SettingsCard x:Name="MinimizeToTrayCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE90E;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <ToggleSwitch x:Name="MinimizeToTrayToggle" Toggled="SettingsToggle_Toggled" />
+                    </settingscontrols:SettingsCard>
+
+                    <settingscontrols:SettingsCard x:Name="ShowBatteryInTrayCard">
+                        <settingscontrols:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xEBA5;" />
+                        </settingscontrols:SettingsCard.HeaderIcon>
+                        <ToggleSwitch x:Name="ShowBatteryInTrayToggle" Toggled="SettingsToggle_Toggled" />
+                    </settingscontrols:SettingsCard>
                 </StackPanel>
 
                 <StackPanel Spacing="4">
                     <controls:TranslatedTextBlock Text="About"
                                                   Style="{StaticResource SettingsSectionHeaderStyle}" />
 
-                    <!-- Product name and copyright are identical in all supported locales. -->
-                    <settingscontrols:SettingsExpander
-                        Header="Pulsar Battery"
-                        Description="&#169; 2026 darthsoup, Elehiggle">
+                    <settingscontrols:SettingsExpander x:Name="AboutExpander"
+                                                       Header="Pulsar Battery"
+                                                       IsExpanded="True">
+                        <settingscontrols:SettingsExpander.Resources>
+                            <x:Double x:Key="SettingsCardWrapThreshold">434</x:Double>
+                        </settingscontrols:SettingsExpander.Resources>
                         <settingscontrols:SettingsExpander.HeaderIcon>
-                            <ImageIcon Source="/Assets/StoreLogo.png" />
+                            <ImageIcon Source="{ThemeResource PulsarLogo}" />
                         </settingscontrols:SettingsExpander.HeaderIcon>
-
-                        <TextBlock Text="{x:Bind AppVersion}"
-                                   Style="{ThemeResource CaptionTextBlockStyle}"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   VerticalAlignment="Center" />
-
+                        <TextBlock x:Name="VersionText"
+                                   IsTextSelectionEnabled="True"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <settingscontrols:SettingsExpander.Items>
-                            <settingscontrols:SettingsCard x:Name="ViewOnGitHubCard"
-                                Description="github.com/darthsoup/PulsarBattery"
-                                IsClickEnabled="True"
-                                Click="GitHubCard_Click">
+                            <settingscontrols:SettingsCard x:Name="GitHubCard"
+                                                           Tag="https://github.com/darthsoup/PulsarBattery"
+                                                           IsClickEnabled="True"
+                                                           Click="LinkCard_Click">
                                 <settingscontrols:SettingsCard.ActionIcon>
                                     <FontIcon Glyph="&#xE8A7;" />
+                                </settingscontrols:SettingsCard.ActionIcon>
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="SupportedMiceCard"
+                                                           Tag="https://github.com/darthsoup/PulsarBattery#supported-devices"
+                                                           IsClickEnabled="True"
+                                                           Click="LinkCard_Click">
+                                <settingscontrols:SettingsCard.ActionIcon>
+                                    <FontIcon Glyph="&#xE8A7;" />
+                                </settingscontrols:SettingsCard.ActionIcon>
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="ReportProblemCard"
+                                                           Tag="https://github.com/darthsoup/PulsarBattery/issues"
+                                                           IsClickEnabled="True"
+                                                           Click="LinkCard_Click">
+                                <settingscontrols:SettingsCard.ActionIcon>
+                                    <FontIcon Glyph="&#xE8A7;" />
+                                </settingscontrols:SettingsCard.ActionIcon>
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="DataFolderCard"
+                                                           IsClickEnabled="True"
+                                                           Click="DataFolderCard_Click">
+                                <settingscontrols:SettingsCard.ActionIcon>
+                                    <FontIcon Glyph="&#xE8B7;" />
                                 </settingscontrols:SettingsCard.ActionIcon>
                             </settingscontrols:SettingsCard>
                         </settingscontrols:SettingsExpander.Items>

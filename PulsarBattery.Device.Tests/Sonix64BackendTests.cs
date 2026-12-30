@@ -47,6 +47,13 @@ public sealed class Sonix64BackendTests
         Assert.Equal(DeviceSettingField.None, Sonix64Backend.GetWritableFields(new DeviceSettings()));
     }
 
+    [Theory]
+    [InlineData(null, DeviceSettingField.None)]
+    [InlineData(9, DeviceSettingField.None)]
+    [InlineData(8, DeviceSettingField.Dpi | DeviceSettingField.DpiStage)]
+    public void DpiIsReadOnlyWithoutAStageItCanBeWrittenTo(int? stage, DeviceSettingField expected)
+        => Assert.Equal(expected, Sonix64Backend.GetWritableFields(new DeviceSettings(Dpi: 800, DpiStage: stage)));
+
     [Fact]
     public void InvalidLaterFieldRejectsTheWholeBatchBeforeAnyWrite()
     {

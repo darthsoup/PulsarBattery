@@ -34,62 +34,98 @@ public sealed class X2V1Backend : IHidBackend
     private Target? _lastSettingsTarget;
     private DeviceSettingField _lastSettingsWritable;
 
-    public DeviceStatus? ReadBatteryStatus(bool debug)
-    {
-        var allDevices = HidHelpers.EnumerateDevices(Vid, d => d.ProductID is PidWireless or PidWired).ToList();
+    // Pairs that gave no answer the last time they were asked; unplugging one forgets it.
+    private readonly HashSet<Target> _silentTargets = [];
 
-        if (allDevices.Count == 0)
+    private readonly Func<int, IEnumerable<HidDevice>> _enumerateDevices;
+
+    public X2V1Backend()
+        : this(HidHelpers.EnumerateDevices)
+    {
+    }
+
+    internal X2V1Backend(Func<int, IEnumerable<HidDevice>> enumerateDevices)
+    {
+        _enumerateDevices = enumerateDevices;
+    }
+
+    public DeviceStatus? ReadBatteryStatus(bool debug, DeviceTarget? preferred = null)
+    {
+        var devices = GetDevices();
+        if (devices.Count == 0)
         {
             _cachedFirmware = null;
             _cachedDongleFirmware = null;
             _firmwareDevicePath = null;
             _lastTarget = null;
             _lastTargetConfirmed = false;
+            _silentTargets.Clear();
             ClearSettingsTarget();
             return null;
         }
 
-        foreach (var writerCandidate in allDevices)
+        var endpoints = devices.Select(DescribeEndpoint).ToArray();
+        var uniqueTarget = SelectSettingsTarget(endpoints);
+        var first = preferred is null ? _lastTarget : new Target(preferred.WriterPath, preferred.ReaderPath);
+        if (preferred is not null)
         {
-            var status = TryReadWithReaders(writerCandidate, allDevices, debug);
-            if (status is not null)
-            {
-                return status;
-            }
+            // It answered another reader since. Two readers that take each other's mouse for silent would never agree.
+            _silentTargets.RemoveWhere(target => SameTarget(target, first));
         }
 
-        ClearSettingsTarget();
-        return null;
-    }
-
-    private DeviceStatus? TryReadWithReaders(HidDevice writerCandidate, List<HidDevice> readerPool, bool debug)
-    {
-        var uniqueTarget = SelectSettingsTarget(readerPool.Select(DescribeEndpoint));
-        var status = TryReadPair(writerCandidate, writerCandidate, uniqueTarget, debug);
-        if (status is not null)
+        var targets = OrderProbeTargets(endpoints, first, _silentTargets);
+        _silentTargets.IntersectWith(targets);
+        var answeredWriters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        (DeviceStatus Status, Target Target, bool Confirmed)? found = null;
+        foreach (var target in targets)
         {
-            return status;
-        }
-
-        foreach (var readerCandidate in readerPool.OrderBy(r => r.DevicePath))
-        {
-            if (string.Equals(readerCandidate.DevicePath, writerCandidate.DevicePath, StringComparison.OrdinalIgnoreCase))
+            // A receiver that answered has nothing more to say; its other readers would only time out.
+            if (answeredWriters.Contains(target.WriterPath))
             {
                 continue;
             }
 
-            status = TryReadPair(writerCandidate, readerCandidate, uniqueTarget, debug);
-            if (status is not null)
+            var askBriefly = found is not null && _silentTargets.Contains(target);
+            var reading = TryReadPair(target, devices, uniqueTarget, askBriefly, debug, out var answered);
+            if (answered)
             {
-                return status;
+                answeredWriters.Add(target.WriterPath);
+                _silentTargets.Remove(target);
+            }
+            else
+            {
+                _silentTargets.Add(target);
+            }
+
+            if (reading is not var (status, confirmed) || (found is not null && !status.IsMouseOnline))
+            {
+                continue;
+            }
+
+            found = (status, target, confirmed);
+            if (status.IsMouseOnline)
+            {
+                break;
             }
         }
 
-        return null;
+        if (found is null)
+        {
+            return null;
+        }
+
+        SetCurrentTarget(found.Value.Target, found.Value.Confirmed);
+        return found.Value.Status;
     }
 
-    private DeviceStatus? TryReadPair(HidDevice writerDevice, HidDevice readerDevice, Target? uniqueTarget, bool debug)
+    private List<HidDevice> GetDevices() =>
+        _enumerateDevices(Vid).Where(device => device.ProductID is PidWireless or PidWired).ToList();
+
+    private (DeviceStatus Status, bool Confirmed)? TryReadPair(Target target, List<HidDevice> devices, Target? uniqueTarget, bool askBriefly, bool debug, out bool answered)
     {
+        answered = false;
+        var writerDevice = devices.First(d => SamePath(d.DevicePath, target.WriterPath));
+        var readerDevice = devices.First(d => SamePath(d.DevicePath, target.ReaderPath));
         HidStream? writer = null;
         HidStream? reader = null;
         try
@@ -121,6 +157,14 @@ public sealed class X2V1Backend : IHidBackend
             var maxInfoLen = Math.Max(writer.Device.GetMaxInputReportLength(), (reader ?? writer).Device.GetMaxInputReportLength());
             var info = ReadDeviceInfo(writer, reader ?? writer, transportForInfo, maxInfoLen, debug);
 
+            // Silence can be a single missed read of the mouse in use, so the pair is asked again, but without the
+            // full timeouts. The battery question covers a mouse that does not answer the identification.
+            if (askBriefly && info is null
+                && Exchange(writer, reader ?? writer, Cmd04Packet, Legacy17Protocol.CmdBattery, transportForInfo, debug) is null)
+            {
+                return null;
+            }
+
             // The device's own connection code beats guessing from the PID, and
             // it is the only source of the link rate on this protocol.
             var decoded = info is null ? null : Legacy17Protocol.DecodeConnection(info.Value.ConnectionCode);
@@ -143,11 +187,13 @@ public sealed class X2V1Backend : IHidBackend
                 ?? (connection == ConnectionKind.Wired ? HidHelpers.GetFirmwareFromBcd(writerDevice) : null);
 
             // Radio-only values, gated on the same online check the settings read uses.
+            var isOffline = false;
             int? signal = null;
             string? dongleFirmware = null;
             if (connection == ConnectionKind.Dongle)
             {
                 var online = Exchange(writer!, reader ?? writer!, Cmd03Packet, Legacy17Protocol.CmdOnline, transportForInfo, debug);
+                isOffline = online is not null && Legacy17Protocol.ParseOnlinePayload(online) == false;
                 if (online is not null && online.Length > 6 && online[2] == 0x00 && online[6] == 0x01)
                 {
                     var rssi = Exchange(writer!, reader ?? writer!, RssiPacket, Legacy17Protocol.CmdRssi, transportForInfo, debug);
@@ -158,17 +204,34 @@ public sealed class X2V1Backend : IHidBackend
                 }
             }
 
-            var status = ReadBatteryCmd04(writer!, reader ?? writer!, debug, transportForInfo, connection, connectionName, firmware, linkRateHz, signal, dongleFirmware);
-            if (status is not null)
+            var payload = ReadBatteryCmd04(writer!, reader ?? writer!, debug, transportForInfo);
+            if (payload is null)
             {
-                var target = new Target(writerDevice.DevicePath, readerDevice.DevicePath);
-                var confirmed = SamePath(target.WriterPath, target.ReaderPath)
-                    || SameTarget(target, uniqueTarget)
-                    || (writerDevice.ProductID == readerDevice.ProductID && info is not null);
-                SetCurrentTarget(target, confirmed);
+                return null;
             }
 
-            return status;
+            answered = true;
+            if (Legacy17Protocol.ParseBatteryPayload(payload) is not var (battery, charging, voltageMv))
+            {
+                if (debug)
+                {
+                    System.Diagnostics.Debug.WriteLine($"cmd04 parse failed data={Convert.ToHexString(payload)}");
+                }
+
+                return null;
+            }
+
+            if (debug)
+            {
+                System.Diagnostics.Debug.WriteLine($"cmd04 raw={battery} charging={charging} mV={voltageMv} signal={signal} data={Convert.ToHexString(payload)}");
+            }
+
+            var confirmed = SamePath(target.WriterPath, target.ReaderPath)
+                || SameTarget(target, uniqueTarget)
+                || info is not null;
+            return (
+                new DeviceStatus(battery, charging, Name, connection, connectionName, firmware, linkRateHz, voltageMv, signal, dongleFirmware, IsMouseOnline: !isOffline, Target: CreateTarget(target)),
+                confirmed);
         }
         catch
         {
@@ -189,6 +252,7 @@ public sealed class X2V1Backend : IHidBackend
     private const ushort AddrSysConfig = 0x0000;   // rate, stage count, active stage
     private const ushort AddrLod = 0x000A;
     private const ushort AddrDpiPair1 = 0x000C;    // stages 1+2; +8 per further pair
+    private const int DpiRecordLength = 4;
 
     /// <summary>DPI step for this sensor: stage values are stored as (raw + 1) x step.</summary>
     private const int DpiBaseStep = 50;
@@ -235,21 +299,18 @@ public sealed class X2V1Backend : IHidBackend
     // Stored DPIs that do use the exponent bits still read back fine; this only caps writes.
     private static readonly DeviceValueRange WritableDpiRange = new(50, 12_800, 50);
 
-    public DeviceSettings? ReadSettings(bool debug) => ReadSettingsSnapshot(debug)?.Values;
-
     /// <summary>
     /// Reads EEPROM settings plus editor capabilities. The EEPROM is on the mouse, not the dongle, so an
     /// idle X2 V1 (it sleeps within seconds) times out every block and reports no settings, not partial data.
     /// </summary>
     public DeviceSettingsSnapshot? ReadSettingsSnapshot(bool debug)
     {
-        ClearSettingsTarget();
         if (_lastTarget is not null && !_lastTargetConfirmed)
         {
             return null;
         }
 
-        var devices = HidHelpers.EnumerateDevices(Vid, d => d.ProductID is PidWireless or PidWired).ToList();
+        var devices = GetDevices();
         var target = SelectSettingsTarget(devices.Select(DescribeEndpoint), _lastTarget);
         if (target is null)
         {
@@ -297,13 +358,16 @@ public sealed class X2V1Backend : IHidBackend
             var adv = ReadEepromPairs(writer, reader, transport, AddrAdvParams, 5, debug);
             var lod = ReadEepromPairs(writer, reader, transport, AddrLod, 1, debug);
 
-            int? activeStage = sys is not null && sys[2] >= 1 && sys[2] <= sys[1] ? sys[2] : null;
+            var stageCount = GetDpiStageCount(sys);
+            int? activeStage = sys is not null && sys[2] >= 1 && sys[2] <= stageCount ? sys[2] : null;
             int? dpi = null;
             if (activeStage is int stage)
             {
                 // Stages are stored two per block, four bytes each.
                 var block = (ushort)(AddrDpiPair1 + (((stage - 1) / 2) * 8));
-                var response = Exchange(writer, reader, Legacy17Protocol.BuildEepromReadPacket(OutputReportId, block, 8), Legacy17Protocol.CmdGetEeprom, transport, debug);
+                var response = IsInDpiRegion(block, 8)
+                    ? Exchange(writer, reader, Legacy17Protocol.BuildEepromReadPacket(OutputReportId, block, 8), Legacy17Protocol.CmdGetEeprom, transport, debug)
+                    : null;
                 if (response is not null
                     && Legacy17Protocol.TryParseEepromResponse(
                         response,
@@ -381,7 +445,7 @@ public sealed class X2V1Backend : IHidBackend
                 WritablePollingRatesHz,
                 WritableLodValuesMm10,
                 [WritableDpiRange],
-                DpiStageCount: sys?[1] ?? 0,
+                DpiStageCount: stageCount,
                 DebounceMinimumMs: 0,
                 DebounceMaximumMs: 15,
                 SleepValuesSeconds: WritableSleepValuesSeconds,
@@ -391,7 +455,7 @@ public sealed class X2V1Backend : IHidBackend
             SetCurrentTarget(target, confirmed: true);
             _lastSettingsTarget = target;
             _lastSettingsWritable = writable;
-            return new DeviceSettingsSnapshot(settings, capabilities);
+            return new DeviceSettingsSnapshot(settings, capabilities, CreateTarget(target));
         }
         catch
         {
@@ -423,7 +487,7 @@ public sealed class X2V1Backend : IHidBackend
             return false;
         }
 
-        var devices = HidHelpers.EnumerateDevices(Vid, d => d.ProductID is PidWireless or PidWired).ToList();
+        var devices = GetDevices();
         var target = SelectSettingsTarget(devices.Select(DescribeEndpoint), _lastSettingsTarget);
         if (target is null)
         {
@@ -669,15 +733,9 @@ public sealed class X2V1Backend : IHidBackend
                 Legacy17Protocol.EncodeCheckedValue(lod[0])));
         }
 
-        int? targetStage = changes.DpiStage;
-        if (targetStage is null && changes.Dpi is not null && sys is not null)
+        if (changes.Dpi is null && changes.DpiStage is int stage)
         {
-            targetStage = sys[2];
-        }
-
-        if (changes.DpiStage is int stage)
-        {
-            if (sys is null || stage > sys[1])
+            if (sys is null || stage > GetDpiStageCount(sys))
             {
                 return null;
             }
@@ -690,14 +748,22 @@ public sealed class X2V1Backend : IHidBackend
 
         if (changes.Dpi is int dpi)
         {
-            if (sys is null || targetStage is not int validStage || validStage < 1 || validStage > sys[1])
+            if (sys is null
+                || changes.GetDpiTargetStage(sys[2]) is not int targetStage
+                || targetStage < 1
+                || targetStage > GetDpiStageCount(sys))
             {
                 return null;
             }
 
-            var stageIndex = validStage - 1;
+            var stageIndex = targetStage - 1;
             var blockAddress = (ushort)(AddrDpiPair1 + ((stageIndex / 2) * 8) + ((stageIndex % 2) * 4));
-            var original = ReadRawBlock(writer, reader, transport, blockAddress, 4, debug);
+            if (!IsInDpiRegion(blockAddress, DpiRecordLength))
+            {
+                return null;
+            }
+
+            var original = ReadRawBlock(writer, reader, transport, blockAddress, DpiRecordLength, debug);
             if (original is null)
             {
                 return null;
@@ -705,7 +771,7 @@ public sealed class X2V1Backend : IHidBackend
 
             // Plain low-byte encoding only, matching WritableDpiRange (no exponent bits).
             var raw = (byte)((dpi / DpiBaseStep) - 1);
-            var desired = new byte[4];
+            var desired = new byte[DpiRecordLength];
             desired[0] = raw;
             desired[1] = raw;
             desired[2] = 0x00;
@@ -715,6 +781,13 @@ public sealed class X2V1Backend : IHidBackend
 
         return operations;
     }
+
+    /// <summary>Zero when the mouse reports more stages than the DPI region holds: the count cannot be trusted then.</summary>
+    private static int GetDpiStageCount(byte[]? sys) => sys?[1] is <= Legacy17DpiCodec.StageCount and var count ? count : 0;
+
+    /// <summary>What follows the last stage belongs to other settings and must never be taken for a DPI value.</summary>
+    internal static bool IsInDpiRegion(int address, int length) =>
+        address >= AddrDpiPair1 && address + length <= AddrDpiPair1 + (Legacy17DpiCodec.StageCount * DpiRecordLength);
 
     private static byte[]? ReadRawBlock(HidStream writer, HidStream reader, string transport, ushort address, int length, bool debug)
     {
@@ -849,16 +922,42 @@ public sealed class X2V1Backend : IHidBackend
         }
     }
 
-    internal sealed record Endpoint(string Path, int ProductId, int FeatureLength, int InputLength);
+    internal sealed record Endpoint(string Path, int ProductId, int FeatureLength, int InputLength, int OutputLength = 0);
 
     internal sealed record Target(string WriterPath, string ReaderPath);
 
+    /// <summary>
+    /// Pairs that can carry a frame, best guess first and silent ones last, because those cost seconds of timeouts.
+    /// A wired product id means the mouse itself is plugged in, so its receiver has nothing left to report.
+    /// </summary>
+    internal static IReadOnlyList<Target> OrderProbeTargets(
+        IEnumerable<Endpoint> endpoints,
+        Target? lastTarget,
+        IReadOnlyCollection<Target> silentTargets)
+    {
+        var available = GetDistinctEndpoints(endpoints);
+        return available
+            .Where(writer => Math.Max(writer.FeatureLength, writer.OutputLength) >= MinimumFrameLength)
+            .SelectMany(writer => available
+                .Where(reader => reader.ProductId == writer.ProductId && reader.InputLength >= MinimumFrameLength)
+                .OrderBy(reader => reader.Path)
+                .Select(reader => (writer.ProductId, Target: new Target(writer.Path, reader.Path))))
+            .OrderBy(pair => silentTargets.Contains(pair.Target))
+            .ThenByDescending(pair => pair.ProductId == PidWired)
+            .ThenByDescending(pair => SameTarget(pair.Target, lastTarget))
+            .ThenByDescending(pair => SamePath(pair.Target.WriterPath, pair.Target.ReaderPath))
+            .Select(pair => pair.Target)
+            .ToArray();
+    }
+
+    private static Endpoint[] GetDistinctEndpoints(IEnumerable<Endpoint> endpoints) => endpoints
+        .Where(endpoint => !string.IsNullOrWhiteSpace(endpoint.Path))
+        .DistinctBy(endpoint => endpoint.Path, StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
     internal static Target? SelectSettingsTarget(IEnumerable<Endpoint> endpoints, Target? requiredTarget = null)
     {
-        var available = endpoints
-            .Where(endpoint => !string.IsNullOrWhiteSpace(endpoint.Path))
-            .DistinctBy(endpoint => endpoint.Path, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var available = GetDistinctEndpoints(endpoints);
         var writers = available.Where(endpoint => endpoint.FeatureLength == PacketLength).ToArray();
         var readers = available.Where(endpoint => endpoint.InputLength == PacketLength).ToArray();
 
@@ -886,7 +985,10 @@ public sealed class X2V1Backend : IHidBackend
         device.DevicePath,
         device.ProductID,
         SafeLength(device.GetMaxFeatureReportLength),
-        SafeLength(device.GetMaxInputReportLength));
+        SafeLength(device.GetMaxInputReportLength),
+        SafeLength(device.GetMaxOutputReportLength));
+
+    private DeviceTarget CreateTarget(Target target) => new(Name, target.WriterPath, target.ReaderPath);
 
     private static bool SamePath(string left, string right)
         => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
@@ -920,6 +1022,9 @@ public sealed class X2V1Backend : IHidBackend
     }
 
     private const int PacketLength = 17;
+
+    // Some collections deliver the frame without its report ID.
+    private const int MinimumFrameLength = PacketLength - 1;
 
     /// <summary>
     /// Queries device identification with a fresh random challenge; null on no answer or a failed
@@ -972,17 +1077,7 @@ public sealed class X2V1Backend : IHidBackend
         }
     }
 
-    private DeviceStatus? ReadBatteryCmd04(
-        HidStream writer,
-        HidStream reader,
-        bool debug,
-        string transport,
-        ConnectionKind connection,
-        string? connectionName,
-        string? firmware,
-        int? linkRateHz,
-        int? signal,
-        string? dongleFirmware)
+    private static byte[]? ReadBatteryCmd04(HidStream writer, HidStream reader, bool debug, string transport)
     {
         var maxLen = Math.Max(writer.Device.GetMaxInputReportLength(), reader.Device.GetMaxInputReportLength());
         HidHelpers.DrainInput(reader, 6, maxLen);
@@ -1030,29 +1125,7 @@ public sealed class X2V1Backend : IHidBackend
             }
         }
 
-        if (payload is null)
-        {
-            return null;
-        }
-
-        var parsed = Legacy17Protocol.ParseBatteryPayload(payload);
-        if (parsed is null)
-        {
-            if (debug)
-            {
-                System.Diagnostics.Debug.WriteLine($"cmd04 parse failed data={Convert.ToHexString(payload)}");
-            }
-
-            return null;
-        }
-
-        var (battery, charging, voltageMv) = parsed.Value;
-        if (debug)
-        {
-            System.Diagnostics.Debug.WriteLine($"cmd04 raw={battery} charging={charging} mV={voltageMv} signal={signal} data={Convert.ToHexString(payload)}");
-        }
-
-        return new DeviceStatus(battery, charging, Name, connection, connectionName, firmware, linkRateHz, voltageMv, signal, dongleFirmware);
+        return payload;
     }
 
     /// <summary>

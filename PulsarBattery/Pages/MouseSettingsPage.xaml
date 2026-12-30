@@ -4,207 +4,226 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:PulsarBattery.Controls"
-    xmlns:local="using:PulsarBattery.Pages"
     xmlns:settingscontrols="using:CommunityToolkit.WinUI.Controls"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-        <Grid x:Name="RootGrid"
-              Padding="32,24,32,32"
-              Background="Transparent"
-              PointerPressed="RootGrid_PointerPressed">
-            <StackPanel Spacing="24" MaxWidth="1000">
+    <Page.Resources>
+        <!-- A switch still fits beside its text where the toolkit would already move it below. -->
+        <x:Double x:Key="SettingsCardWrapThreshold">0</x:Double>
+    </Page.Resources>
 
-                <!-- The negative margin removes the title style's extra line-height slack. -->
-                <Grid x:Name="PageHeader" Margin="0,0,0,-8" ColumnSpacing="12"
-                      SizeChanged="PageHeader_SizeChanged">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <controls:TranslatedTextBlock x:Name="PageTitle"
-                                                  Text="Mouse Settings"
-                                                  TextStyle="{ThemeResource TitleTextBlockStyle}"
-                                                  TextWrapping="Wrap"
-                                                  VerticalAlignment="Center" />
-                    <Button x:Name="RefreshSettingsButton"
-                            Grid.Column="1"
-                            MinWidth="36"
-                            MinHeight="36"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Center"
-                            AutomationProperties.LiveSetting="Polite"
-                            Click="RefreshSettingsButton_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Grid Width="20" Height="20">
-                                <FontIcon x:Name="RefreshSettingsIcon" Glyph="&#xE72C;" FontSize="16"
-                                          AutomationProperties.AccessibilityView="Raw" />
-                                <ProgressRing x:Name="SettingsProgressRing"
-                                              Width="20" Height="20" IsActive="False"
-                                              AutomationProperties.AccessibilityView="Raw" />
-                            </Grid>
-                            <!-- Transparent labels reserve the widest localized state without changing button size. -->
-                            <Grid x:Name="RefreshSettingsLabels" VerticalAlignment="Center">
-                                <TextBlock x:Name="RefreshSettingsIdleMeasure" Opacity="0"
-                                           AutomationProperties.AccessibilityView="Raw" />
-                                <TextBlock x:Name="RefreshSettingsReadMeasure" Opacity="0"
-                                           AutomationProperties.AccessibilityView="Raw" />
-                                <TextBlock x:Name="RefreshSettingsApplyMeasure" Opacity="0"
-                                           AutomationProperties.AccessibilityView="Raw" />
-                                <controls:TranslatedTextBlock x:Name="SettingsProgressText" Text="Refresh settings"
-                                                              AutomationProperties.AccessibilityView="Raw" />
-                            </Grid>
+    <Grid>
+        <!-- StateTriggers are only evaluated when the groups sit on the page's first child. -->
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="LayoutStates" CurrentStateChanged="LayoutStates_CurrentStateChanged">
+                <VisualState x:Name="WideLayout">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="840" />
+                    </VisualState.StateTriggers>
+                </VisualState>
+                <VisualState x:Name="MediumLayout">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="680" />
+                    </VisualState.StateTriggers>
+                </VisualState>
+                <VisualState x:Name="NarrowLayout">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="0" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="ContentRoot.Padding" Value="16,16,16,24" />
+                        <Setter Target="NoticeHost.Margin" Value="16,0,16,16" />
+                        <Setter Target="RefreshLabel.Visibility" Value="Collapsed" />
+                        <Setter Target="DpiCard.Padding" Value="20" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
+        <ScrollViewer x:Name="PageScroll" LostFocus="PageScroll_LostFocus" HorizontalScrollBarVisibility="Disabled">
+            <Grid x:Name="ContentRoot"
+                  Padding="32,24,32,32"
+                  Background="Transparent"
+                  PointerPressed="ContentRoot_PointerPressed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <!-- Lets the last row scroll out from under an open notice. -->
+                    <RowDefinition x:Name="NoticeRoom" Height="0" />
+                </Grid.RowDefinitions>
+                <StackPanel Spacing="24" MaxWidth="1000">
+
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock x:Name="PageTitle"
+                                       Style="{ThemeResource TitleTextBlockStyle}"
+                                       AutomationProperties.HeadingLevel="Level1"
+                                       TextWrapping="Wrap" />
+                            <TextBlock x:Name="DeviceText"
+                                       MinHeight="20"
+                                       Style="{ThemeResource BodyTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
-                    </Button>
-                </Grid>
+                        <Button x:Name="RefreshButton"
+                                Grid.Column="1"
+                                MinWidth="36"
+                                MinHeight="36"
+                                VerticalAlignment="Top"
+                                Click="Refresh_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Grid Width="20" Height="20">
+                                    <FontIcon x:Name="RefreshIcon" Glyph="&#xE72C;" FontSize="16"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <ProgressRing x:Name="RefreshProgress"
+                                                  Width="20" Height="20" IsActive="False"
+                                                  AutomationProperties.AccessibilityView="Raw" />
+                                </Grid>
+                                <controls:TranslatedTextBlock x:Name="RefreshLabel" Text="Refresh"
+                                                              VerticalAlignment="Center"
+                                                              AutomationProperties.AccessibilityView="Raw" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
 
-                <!-- Visibility must track IsOpen so a closed InfoBar consumes no section spacing. -->
-                <InfoBar x:Name="ApplyInfoBar"
-                         Severity="Warning"
-                         IsOpen="{x:Bind ViewModel.MouseSettingsErrorOpen, Mode=OneWay}"
-                         Visibility="{x:Bind local:MouseSettingsPage.BoolToVisibility(ViewModel.MouseSettingsErrorOpen), Mode=OneWay}"
-                         Message="{x:Bind ViewModel.MouseSettingsErrorText, Mode=OneWay}"
-                         CloseButtonClick="ApplyInfoBar_CloseButtonClick"
-                         IsClosable="True" />
+                    <controls:SettingsSkeleton x:Name="Skeleton" />
 
-                <Border x:Name="UnsupportedSettingsPanel"
-                        Style="{StaticResource PulsarCardStyle}"
-                        Padding="32,48"
-                        MinHeight="300"
-                        Visibility="Collapsed">
-                    <StackPanel HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Spacing="16">
-                        <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                CornerRadius="28"
-                                Width="56"
-                                Height="56"
-                                HorizontalAlignment="Center">
-                            <FontIcon Glyph="&#xE962;"
-                                      FontSize="24"
-                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Border>
-                        <controls:TranslatedTextBlock Text="This device cannot be configured"
-                                                      TextStyle="{ThemeResource SubtitleTextBlockStyle}"
-                                                      TextWrapping="Wrap"
-                                                      TextAlignment="Center"
-                                                      HorizontalAlignment="Center" />
-                        <controls:TranslatedTextBlock Text="Connect a supported mouse to change its settings"
-                                                      TextStyle="{ThemeResource CaptionTextBlockStyle}"
-                                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                      TextAlignment="Center"
-                                                      TextWrapping="Wrap"
-                                                      HorizontalAlignment="Center" />
-                    </StackPanel>
-                </Border>
-
-                <StackPanel Spacing="24" Visibility="{x:Bind ViewModel.MouseSettingsVisibility, Mode=OneWay}">
-
-                    <InfoBar Severity="Informational"
-                             IsOpen="{x:Bind ViewModel.MouseSettingsReadOnly, Mode=OneWay}"
-                             Visibility="{x:Bind local:MouseSettingsPage.BoolToVisibility(ViewModel.MouseSettingsReadOnly), Mode=OneWay}"
-                             Message="{x:Bind ViewModel.MouseSettingsReadOnlyText, Mode=OneWay}"
-                             IsClosable="False" />
-
-                    <InfoBar Severity="Warning"
-                             IsOpen="{x:Bind ViewModel.MouseSettingsWriteUnverified, Mode=OneWay}"
-                             Visibility="{x:Bind local:MouseSettingsPage.BoolToVisibility(ViewModel.MouseSettingsWriteUnverified), Mode=OneWay}"
-                             Title="{x:Bind ViewModel.MouseSettingsWriteUnverifiedTitle, Mode=OneWay}"
-                             Message="{x:Bind ViewModel.MouseSettingsWriteUnverifiedText, Mode=OneWay}"
-                             IsClosable="False" />
-
-                    <StackPanel x:Name="PerformanceSection" Spacing="4">
-                        <controls:TranslatedTextBlock Text="Performance"
-                                                      TextStyle="{ThemeResource BodyStrongTextBlockStyle}"
-                                                      Margin="0,0,0,4" />
-
-                        <settingscontrols:SettingsCard x:Name="PollingRateCard">
-                            <ComboBox x:Name="PollingRateComboBox"
-                                      MinWidth="140"
-                                      SelectionChanged="PollingRateComboBox_SelectionChanged" />
-                        </settingscontrols:SettingsCard>
-
-                        <settingscontrols:SettingsCard x:Name="DpiCard">
-                            <NumberBox x:Name="DpiNumberBox"
-                                       Minimum="50"
-                                       Maximum="26000"
-                                       SmallChange="50"
-                                       LargeChange="400"
-                                       SpinButtonPlacementMode="Compact"
-                                       ValueChanged="DpiNumberBox_ValueChanged"
-                                       Width="140" />
-                        </settingscontrols:SettingsCard>
-
-                        <settingscontrols:SettingsCard x:Name="DpiStageCard">
-                            <ComboBox x:Name="DpiStageComboBox"
-                                      MinWidth="140"
-                                      SelectionChanged="DpiStageComboBox_SelectionChanged" />
-                        </settingscontrols:SettingsCard>
-
-                        <settingscontrols:SettingsCard x:Name="DebounceCard">
-                            <Grid Width="140" ColumnSpacing="8" VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <NumberBox x:Name="DebounceNumberBox"
-                                           Minimum="0"
-                                           Maximum="30"
-                                           SmallChange="1"
-                                           SpinButtonPlacementMode="Compact"
-                                           ValueChanged="DebounceNumberBox_ValueChanged" />
-                                <TextBlock Grid.Column="1" Text="ms"
-                                           Style="{ThemeResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           VerticalAlignment="Center" />
+                    <Border x:Name="StateCard"
+                            Style="{StaticResource PulsarCardStyle}"
+                            Padding="24,48"
+                            Visibility="Collapsed">
+                        <StackPanel MaxWidth="480" HorizontalAlignment="Center" Spacing="16">
+                            <Grid Width="128" Height="128">
+                                <Ellipse Fill="{ThemeResource ControlFillColorSecondaryBrush}" />
+                                <FontIcon x:Name="StateIcon" Glyph="&#xE962;" FontSize="48"
+                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <!-- Store artwork carries a size label in its corner; the round fill crops it. -->
+                                <Ellipse Opacity="0.7">
+                                    <Ellipse.Fill>
+                                        <ImageBrush x:Name="StatePicture" Stretch="UniformToFill">
+                                            <ImageBrush.RelativeTransform>
+                                                <ScaleTransform CenterX="0.5" CenterY="0.5" ScaleX="1.2" ScaleY="1.2" />
+                                            </ImageBrush.RelativeTransform>
+                                        </ImageBrush>
+                                    </Ellipse.Fill>
+                                </Ellipse>
                             </Grid>
-                        </settingscontrols:SettingsCard>
+                            <TextBlock x:Name="StateTitle"
+                                       Style="{ThemeResource SubtitleTextBlockStyle}"
+                                       AutomationProperties.HeadingLevel="Level2"
+                                       TextAlignment="Center"
+                                       TextWrapping="Wrap" />
+                            <TextBlock x:Name="StateText"
+                                       Style="{StaticResource BodyTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+                                <Button x:Name="StateButton"
+                                        Style="{ThemeResource AccentButtonStyle}"
+                                        Click="Refresh_Click" />
+                                <HyperlinkButton x:Name="SupportedMiceLink"
+                                                 NavigateUri="https://github.com/darthsoup/PulsarBattery#supported-devices" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel x:Name="SettingsPanel" Spacing="24" Visibility="Collapsed">
+
+                        <!-- Visibility must track IsOpen so a closed InfoBar consumes no section spacing. -->
+                        <InfoBar x:Name="ModelNotice" CloseButtonClick="ModelNotice_CloseButtonClick" Visibility="Collapsed" />
+
+                        <Border x:Name="DpiCard" Style="{StaticResource PulsarCardStyle}" Padding="28,24,28,20">
+                            <controls:DpiEditor x:Name="Dpi"
+                                                DpiRequested="Dpi_DpiRequested"
+                                                StageRequested="Dpi_StageRequested" />
+                        </Border>
+
+                        <StackPanel x:Name="PerformanceSection" Spacing="4">
+                            <controls:TranslatedTextBlock Text="Performance" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                            <settingscontrols:SettingsCard x:Name="PollingRateCard" HorizontalContentAlignment="Stretch">
+                                <settingscontrols:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEC4A;" /></settingscontrols:SettingsCard.HeaderIcon>
+                                <controls:SegmentedPicker x:Name="PollingRatePicker"
+                                                          HorizontalAlignment="Left"
+                                                          SelectionRequested="PollingRatePicker_SelectionRequested" />
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="DebounceCard" HorizontalContentAlignment="Stretch">
+                                <settingscontrols:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE916;" /></settingscontrols:SettingsCard.HeaderIcon>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Spacing="8">
+                                    <controls:SettingSlider x:Name="DebounceSlider"
+                                                            Width="184"
+                                                            IsThumbToolTipEnabled="False"
+                                                            ValueChanged="DebounceSlider_ValueChanged"
+                                                            ValueRequested="DebounceSlider_ValueRequested"
+                                                            DragEnded="DebounceSlider_DragEnded" />
+                                    <TextBlock x:Name="DebounceText"
+                                               MinWidth="44"
+                                               TextAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               Typography.NumeralAlignment="Tabular"
+                                               AutomationProperties.AccessibilityView="Raw" />
+                                </StackPanel>
+                            </settingscontrols:SettingsCard>
+                        </StackPanel>
+
+                        <StackPanel x:Name="SensorSection" Spacing="4">
+                            <controls:TranslatedTextBlock Text="Sensor" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                            <settingscontrols:SettingsCard x:Name="LodCard" HorizontalContentAlignment="Stretch">
+                                <settingscontrols:SettingsCard.HeaderIcon><FontIcon Glyph="&#xECC6;" /></settingscontrols:SettingsCard.HeaderIcon>
+                                <controls:SegmentedPicker x:Name="LodPicker"
+                                                          HorizontalAlignment="Left"
+                                                          SelectionRequested="LodPicker_SelectionRequested" />
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="MotionSyncCard">
+                                <settingscontrols:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE895;" /></settingscontrols:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="MotionSyncToggle" Toggled="MotionSyncToggle_Toggled" />
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="AngleSnapCard">
+                                <settingscontrols:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEC87;" /></settingscontrols:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="AngleSnapToggle" Toggled="AngleSnapToggle_Toggled" />
+                            </settingscontrols:SettingsCard>
+                            <settingscontrols:SettingsCard x:Name="RippleControlCard">
+                                <settingscontrols:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA8;" /></settingscontrols:SettingsCard.HeaderIcon>
+                                <ToggleSwitch x:Name="RippleControlToggle" Toggled="RippleControlToggle_Toggled" />
+                            </settingscontrols:SettingsCard>
+                        </StackPanel>
+
+                        <StackPanel x:Name="PowerSection" Spacing="4">
+                            <controls:TranslatedTextBlock Text="Power" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                            <settingscontrols:SettingsCard x:Name="SleepCard" HorizontalContentAlignment="Stretch">
+                                <settingscontrols:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE708;" /></settingscontrols:SettingsCard.HeaderIcon>
+                                <controls:SegmentedPicker x:Name="SleepPicker"
+                                                          HorizontalAlignment="Left"
+                                                          SelectionRequested="SleepPicker_SelectionRequested" />
+                            </settingscontrols:SettingsCard>
+                        </StackPanel>
                     </StackPanel>
-
-                    <StackPanel x:Name="SensorSection" Spacing="4">
-                        <controls:TranslatedTextBlock Text="Sensor"
-                                                      TextStyle="{ThemeResource BodyStrongTextBlockStyle}"
-                                                      Margin="0,0,0,4" />
-
-                        <settingscontrols:SettingsCard x:Name="LodCard">
-                            <ComboBox x:Name="LodComboBox"
-                                      MinWidth="140"
-                                      SelectionChanged="LodComboBox_SelectionChanged" />
-                        </settingscontrols:SettingsCard>
-
-                        <settingscontrols:SettingsCard x:Name="MotionSyncCard">
-                            <ToggleSwitch x:Name="MotionSyncToggle"
-                                          Toggled="MotionSyncToggle_Toggled" />
-                        </settingscontrols:SettingsCard>
-
-                        <settingscontrols:SettingsCard x:Name="AngleSnapCard">
-                            <ToggleSwitch x:Name="AngleSnapToggle"
-                                          Toggled="AngleSnapToggle_Toggled" />
-                        </settingscontrols:SettingsCard>
-
-                        <settingscontrols:SettingsCard x:Name="RippleControlCard">
-                            <ToggleSwitch x:Name="RippleControlToggle"
-                                          Toggled="RippleControlToggle_Toggled" />
-                        </settingscontrols:SettingsCard>
-                    </StackPanel>
-
-                    <StackPanel x:Name="PowerSection" Spacing="4">
-                        <controls:TranslatedTextBlock Text="Power"
-                                                      TextStyle="{ThemeResource BodyStrongTextBlockStyle}"
-                                                      Margin="0,0,0,4" />
-
-                        <settingscontrols:SettingsCard x:Name="SleepCard">
-                            <ComboBox x:Name="SleepComboBox"
-                                      MinWidth="140"
-                                      SelectionChanged="SleepComboBox_SelectionChanged" />
-                        </settingscontrols:SettingsCard>
-                    </StackPanel>
-
                 </StackPanel>
+            </Grid>
+        </ScrollViewer>
 
-            </StackPanel>
-        </Grid>
-    </ScrollViewer>
+        <!-- Floats over the page, so it is seen at every scroll position and never moves the settings. -->
+        <Border x:Name="NoticeHost"
+                Margin="32,0,32,24"
+                MaxWidth="1000"
+                VerticalAlignment="Bottom"
+                Background="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"
+                CornerRadius="4"
+                Translation="0,0,32"
+                SizeChanged="NoticeHost_SizeChanged"
+                Visibility="Collapsed">
+            <Border.Shadow>
+                <ThemeShadow />
+            </Border.Shadow>
+            <InfoBar x:Name="Notice" Closing="Notice_Closing">
+                <InfoBar.ActionButton>
+                    <Button x:Name="NoticeButton" Click="NoticeButton_Click" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </Border>
+    </Grid>
 </Page>

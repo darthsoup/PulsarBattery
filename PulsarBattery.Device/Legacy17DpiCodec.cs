@@ -8,6 +8,9 @@ namespace PulsarBattery.Device;
 /// </summary>
 internal static class Legacy17DpiCodec
 {
+    /// <summary>cMouse V1.31 knows six records in either layout; what lies behind the sixth is not documented.</summary>
+    public const int StageCount = 6;
+
     private const ushort StandardDpiAddress = 0x000C;
     private const ushort Extended3955DpiAddress = 0x1B00;
 
@@ -42,7 +45,7 @@ internal static class Legacy17DpiCodec
 
     public static ushort StageAddress(Legacy17SensorKind sensor, int zeroBasedStage)
     {
-        if (zeroBasedStage is < 0 or >= 6)
+        if (zeroBasedStage is < 0 or >= StageCount)
         {
             throw new ArgumentOutOfRangeException(nameof(zeroBasedStage));
         }

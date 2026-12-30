@@ -32,10 +32,14 @@ internal static class WindowsAlarmAudio
         private MediaPlayer? _player;
         private MediaSource? _source;
         private readonly string _outputName;
-        private int _completionPosted;
+        private volatile bool _isSounding;
+        private int _endPosted;
         private int _disposed;
 
         public event EventHandler? Completed;
+        public event EventHandler? Failed;
+
+        public bool IsSounding => _isSounding;
 
         public Playback(Uri soundUri, DeviceInformation? device)
         {
@@ -89,7 +93,9 @@ internal static class WindowsAlarmAudio
         {
             try
             {
-                Log.Info(nameof(WindowsAlarmAudio), $"Low-battery audio on '{_outputName}' state={sender.PlaybackState}.");
+                var state = sender.PlaybackState;
+                _isSounding |= state == MediaPlaybackState.Playing;
+                Log.Info(nameof(WindowsAlarmAudio), $"Low-battery audio on '{_outputName}' state={state}.");
             }
             catch (Exception ex)
             {
@@ -97,23 +103,23 @@ internal static class WindowsAlarmAudio
             }
         }
 
-        private void OnMediaEnded(MediaPlayer sender, object args) => PostCompletion();
+        private void OnMediaEnded(MediaPlayer sender, object args) => PostEnd(failed: false);
 
         private void OnMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
         {
             Log.Error(nameof(WindowsAlarmAudio), $"Low-battery sound failed on '{_outputName}': {args.ErrorMessage}; error={args.ExtendedErrorCode}");
-            PostCompletion();
+            PostEnd(failed: true);
         }
 
-        private void PostCompletion()
+        private void PostEnd(bool failed)
         {
-            if (Interlocked.Exchange(ref _completionPosted, 1) != 0)
+            if (Interlocked.Exchange(ref _endPosted, 1) != 0)
             {
                 return;
             }
 
             // Release the native callback before disposal can wait for its player resources.
-            _ = Task.Run(() => Completed?.Invoke(this, EventArgs.Empty));
+            _ = Task.Run(() => (failed ? Failed : Completed)?.Invoke(this, EventArgs.Empty));
         }
 
         public void Dispose()
@@ -127,39 +133,41 @@ internal static class WindowsAlarmAudio
             _player = null;
             var source = _source;
             _source = null;
-            if (player is not null)
+            try
             {
-                try
+                if (player is not null)
                 {
                     player.MediaOpened -= OnMediaOpened;
                     player.MediaEnded -= OnMediaEnded;
                     player.MediaFailed -= OnMediaFailed;
                     player.PlaybackSession.PlaybackStateChanged -= OnPlaybackStateChanged;
                     player.Pause();
-                    player.Source = null;
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn(nameof(WindowsAlarmAudio), $"Stopping audio on '{_outputName}' failed: {ex.Message}");
-                }
-
-                try
-                {
-                    player.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn(nameof(WindowsAlarmAudio), $"Disposing audio on '{_outputName}' failed: {ex.Message}");
                 }
             }
+            catch (Exception ex)
+            {
+                Log.Warn(nameof(WindowsAlarmAudio), $"Stopping audio on '{_outputName}' failed: {ex.Message}");
+            }
 
+            // Pause is instant, but releasing a sound that is still opening blocked for two seconds without an audio device.
+            _ = Task.Run(() => Release(player, source));
+        }
+
+        private void Release(MediaPlayer? player, MediaSource? source)
+        {
             try
             {
+                if (player is not null)
+                {
+                    player.Source = null;
+                    player.Dispose();
+                }
+
                 source?.Dispose();
             }
             catch (Exception ex)
             {
-                Log.Warn(nameof(WindowsAlarmAudio), $"Disposing alarm source failed: {ex.Message}");
+                Log.Warn(nameof(WindowsAlarmAudio), $"Releasing audio on '{_outputName}' failed: {ex.Message}");
             }
         }
     }

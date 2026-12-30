@@ -4,7 +4,6 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Globalization;
-using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace PulsarBattery.Services;
@@ -16,6 +15,7 @@ namespace PulsarBattery.Services;
 public readonly record struct TrayIconState(
     bool ShowBattery,
     bool HasData,
+    bool IsStale,
     int Percentage,
     bool IsCharging,
     bool IsLow);
@@ -35,9 +35,13 @@ internal sealed class TrayIconRenderer : IDisposable
     // Supersampling factor: halo stroke and glyph curves rasterize at this scale, then bicubic-downscale.
     private const int TextScale = 4;
 
+    // The last known level of a sleeping mouse stays readable but clearly is not a live value.
+    private const float StaleOpacity = 0.55f;
+
     private static readonly Color ChargingColor = Color.FromArgb(76, 201, 76);
     private static readonly Color ChargingColorLightTheme = Color.FromArgb(23, 125, 45);
-    private static readonly Color LowColor = Color.FromArgb(232, 17, 35);
+    private static readonly Color LowColor = Color.FromArgb(255, 99, 105);
+    private static readonly Color LowColorLightTheme = Color.FromArgb(196, 43, 28);
 
     private (TrayIconState State, int SizePx, bool LightTheme)? _lastKey;
     private (TrayIconState State, int SizePx, bool LightTheme)? _pendingKey;
@@ -170,8 +174,8 @@ internal sealed class TrayIconRenderer : IDisposable
         var text = state.HasData ? state.Percentage.ToString(CultureInfo.InvariantCulture) : "–";
         var color = state switch
         {
-            { HasData: true, IsCharging: true } => lightTheme ? ChargingColorLightTheme : ChargingColor,
-            { HasData: true, IsLow: true } => LowColor,
+            { HasData: true, IsStale: false, IsCharging: true } => lightTheme ? ChargingColorLightTheme : ChargingColor,
+            { HasData: true, IsLow: true } => lightTheme ? LowColorLightTheme : LowColor,
             _ => lightTheme ? Color.Black : Color.White,
         };
 
@@ -222,6 +226,11 @@ internal sealed class TrayIconRenderer : IDisposable
             // out-of-bounds pixels into the border (visible edge ring).
             using var attrs = new ImageAttributes();
             attrs.SetWrapMode(WrapMode.TileFlipXY);
+            if (state.IsStale)
+            {
+                attrs.SetColorMatrix(new ColorMatrix { Matrix33 = StaleOpacity });
+            }
+
             graphics.DrawImage(supersampled, new Rectangle(0, 0, sizePx, sizePx), 0, 0, big, big, GraphicsUnit.Pixel, attrs);
             return bitmap;
         }
@@ -234,11 +243,7 @@ internal sealed class TrayIconRenderer : IDisposable
 
     private static Bitmap RenderGearIcon(int sizePx)
     {
-        // Embedded resource only: single-file publish ships no loose Assets,
-        // so a BaseDirectory file path would be Debug-only dead code.
-        using var stream = Assembly.GetExecutingAssembly()
-            .GetManifestResourceStream("PulsarBattery.Assets.icon.ico")
-            ?? throw new InvalidOperationException("embedded icon.ico missing");
+        using var stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Assets", "icon.ico"));
 
         int frame;
         try

@@ -226,6 +226,30 @@ internal static class Sonix64Protocol
         return stage is >= 1 and <= 10 ? stage : null;
     }
 
+    /// <summary>
+    /// The DPI register holds the value of the active stage, and the button on the mouse can switch it between two reads.
+    /// So a value only counts once two readings in a row agree; null when none did.
+    /// </summary>
+    public static int? ReadDpiWithStage(HidStream stream, bool debug, out int? stage)
+    {
+        int? dpi = null;
+        stage = null;
+
+        // Wherever a single switch falls, two of four readings follow it.
+        for (var reading = 0; reading < 4; reading++)
+        {
+            var last = (dpi, stage);
+            dpi = ReadDpi(stream, debug);
+            stage = ReadDpiStage(stream, debug);
+            if (dpi is null || (dpi, stage) == last)
+            {
+                return dpi;
+            }
+        }
+
+        return null;
+    }
+
     public static bool WriteDpiStage(HidStream stream, int stage, bool debug)
     {
         // The X2 V3 eS has 8 stages (stage 9 is rejected, verified live);
@@ -273,17 +297,30 @@ internal static class Sonix64Protocol
                && ReadLodMm10(stream, debug) == mm10;
     }
 
-    public static bool WriteDpi(HidStream stream, int dpi, bool debug)
+    /// <summary>
+    /// The write has no stage argument and lands on whichever stage is active when it arrives. A switch after the last
+    /// read before it cannot be prevented, only noticed afterwards and reported as a failure.
+    /// </summary>
+    public static bool WriteDpi(HidStream stream, int dpi, int stage, bool debug)
     {
-        if (dpi is < 50 or > 26000)
+        if (dpi is < 50 or > 26000
+            || ReadDpiWithStage(stream, debug, out var stageBefore) is not int before
+            || stageBefore != stage)
         {
             return false;
+        }
+
+        // The check after the write would find this value even if the write had gone to another stage.
+        if (before == dpi)
+        {
+            return true;
         }
 
         var lo = (byte)(dpi & 0xFF);
         var hi = (byte)(dpi >> 8);
         return Write(stream, DpiWrite, [lo, hi, lo, hi], debug)
-               && ReadDpi(stream, debug) == dpi;
+               && ReadDpiWithStage(stream, debug, out var stageAfter) == dpi
+               && stageAfter == stage;
     }
 
     public static bool WritePollingRateHz(HidStream stream, int hz, bool debug)

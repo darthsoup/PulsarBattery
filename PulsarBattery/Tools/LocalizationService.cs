@@ -14,13 +14,28 @@ internal static class LocalizationService
 
     private static Dictionary<string, string> _strings = [];
 
+    /// <summary>Culture for decimals, weekday and month names, which must match the interface language.</summary>
+    public static CultureInfo TextCulture { get; private set; } = CultureInfo.CurrentCulture;
+
+    /// <summary>The language the interface really uses, also when it follows Windows.</summary>
+    public static string Locale { get; private set; } = DefaultLocale;
+
     private static readonly string[] SupportedLocales = ["de-DE", DefaultLocale];
 
     public static void Initialize(string? languageOverride = null)
     {
-        string locale = NormalizeLocale(languageOverride) ?? ResolveLocale(CultureInfo.CurrentUICulture);
+        string locale = LocaleFor(languageOverride);
         _strings = LoadEmbedded(locale);
+        Locale = locale;
+        var textCulture = CultureInfo.GetCultureInfo(locale);
+        TextCulture = CultureInfo.CurrentCulture.TwoLetterISOLanguageName == textCulture.TwoLetterISOLanguageName
+            ? CultureInfo.CurrentCulture
+            : textCulture;
     }
+
+    /// <summary>The locale a language setting leads to after the next start; null follows Windows.</summary>
+    public static string LocaleFor(string? language) =>
+        NormalizeLocale(language) ?? ResolveLocale(CultureInfo.CurrentUICulture);
 
     /// <summary>Maps a language value to its canonical supported locale, or null if unsupported.</summary>
     internal static string? NormalizeLocale(string? language)

@@ -4,12 +4,15 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Animation;
 using PulsarBattery.Pages;
+using PulsarBattery.Services;
 using PulsarBattery.Tools;
 using PulsarBattery.ViewModels;
 using System;
+using System.ComponentModel;
 using System.IO;
-using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Windows.System;
 using WinRT.Interop;
@@ -18,24 +21,19 @@ namespace PulsarBattery;
 
 public sealed partial class MainWindow : Window
 {
-    private const string EmbeddedIconResourceName = "PulsarBattery.Assets.icon.ico";
+    private const double PageSlideDistance = 24;
 
-    // Logical (DIP) minimum below which page layouts become unreadable.
-    private const int MinWindowWidthDip = 480;
-    private const int MinWindowHeightDip = 420;
+    // In menu order, so page transitions can follow the direction of the move.
+    private static readonly Type[] MenuPages =
+        [typeof(DashboardPage), typeof(MouseSettingsPage), typeof(HistoryPage), typeof(SettingsPage)];
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hWnd);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     private readonly MainViewModel _viewModel = new();
-    private AppWindow? _appWindow;
-    private uint _windowDpi;
+    private readonly WindowPlacementKeeper _placement;
     private bool _isStopping;
-    private static string? _extractedEmbeddedIconPath;
 
     internal MainViewModel ViewModel => _viewModel;
 
@@ -45,24 +43,25 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
-        AppWindow.TitleBar.PreferredTheme = Microsoft.UI.Windowing.TitleBarTheme.UseDefaultAppMode;
-        AppWindow.TitleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         AppWindow.TitleBar.BackgroundColor = Colors.Transparent;
         AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
         AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
         AppWindow.TitleBar.InactiveBackgroundColor = Colors.Transparent;
         TrySetWindowIcon();
+        ApplyTheme();
 
-        EnsureAppWindowInitialized();
+        _placement = new WindowPlacementKeeper(AppWindow, DispatcherQueue);
 
         RootGrid.DataContext = _viewModel;
+        _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         _viewModel.Start();
 
         ConfigureNavigationItem(DashboardItem, "Dashboard", "Ctrl+1");
         ConfigureNavigationItem(MouseItem, "Mouse", "Ctrl+2");
         ConfigureNavigationItem(HistoryItem, "History", "Ctrl+3");
-        NavView.Loaded += NavView_Loaded;
 
+        AppWindow.Closing += AppWindow_Closing;
         Activated += MainWindow_Activated;
         Closed += MainWindow_Closed;
 
@@ -90,17 +89,28 @@ public sealed partial class MainWindow : Window
         }
 
         EfficiencyMode.Set(false);
-        EnsureAppWindowInitialized();
-        if (_appWindow?.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
-        {
-            presenter.Restore();
-        }
-
-        _appWindow?.Show();
+        _placement.Show();
         Activate();
         // Activate alone can leave the window behind the foreground app after a tray menu click.
         _ = SetForegroundWindow(WindowNative.GetWindowHandle(this));
     }
+
+    private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.Theme))
+        {
+            ApplyTheme();
+        }
+    }
+
+    // The caption buttons are drawn by Windows, so the title bar needs the choice as well.
+    private void ApplyTheme() =>
+        (RootGrid.RequestedTheme, AppWindow.TitleBar.PreferredTheme) = _viewModel.Theme switch
+        {
+            AppSettings.LightTheme => (ElementTheme.Light, TitleBarTheme.Light),
+            AppSettings.DarkTheme => (ElementTheme.Dark, TitleBarTheme.Dark),
+            _ => (ElementTheme.Default, TitleBarTheme.UseDefaultAppMode),
+        };
 
     private static void ConfigureNavigationItem(NavigationViewItem item, string label, string shortcut)
     {
@@ -108,16 +118,47 @@ public sealed partial class MainWindow : Window
         item.Content = text;
         AutomationProperties.SetName(item, text);
         AutomationProperties.SetAcceleratorKey(item, shortcut);
-        ToolTipService.SetToolTip(item, $"{text} ({shortcut})");
+    }
+
+    // Auto always starts as a rail, and its opening pane would push the first page aside.
+    private void NavView_Loading(FrameworkElement sender, object args)
+    {
+        if (NavView.XamlRoot.Size.Width >= NavView.ExpandedModeThresholdWidth)
+        {
+            NavView.PaneDisplayMode = NavigationViewPaneDisplayMode.Left;
+        }
     }
 
     private void NavView_Loaded(object sender, RoutedEventArgs e)
     {
-        // The built-in settings item is created by the framework and only
-        // available once the NavigationView has loaded.
+        NavView.PaneDisplayMode = NavigationViewPaneDisplayMode.Auto;
+
+        // The framework creates the settings item together with the template.
         if (NavView.SettingsItem is NavigationViewItem settingsItem)
         {
             ConfigureNavigationItem(settingsItem, "Settings", "Ctrl+4");
+        }
+
+        UpdateNavigationToolTips();
+
+        // Without any input yet, WinUI would focus the first item as if by keyboard and draw a focus ring at start.
+        (NavView.SelectedItem as Control)?.Focus(FocusState.Pointer);
+    }
+
+    private void NavView_DisplayModeChanged(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args) =>
+        UpdateNavigationToolTips();
+
+    // Tooltips name the icons of the narrow rail; next to a visible label they would only repeat it.
+    private void UpdateNavigationToolTips()
+    {
+        var isRail = NavView.DisplayMode != NavigationViewDisplayMode.Expanded;
+        foreach (var entry in new[] { DashboardItem, MouseItem, HistoryItem, NavView.SettingsItem })
+        {
+            if (entry is NavigationViewItem item)
+            {
+                var toolTip = $"{AutomationProperties.GetName(item)} ({AutomationProperties.GetAcceleratorKey(item)})";
+                ToolTipService.SetToolTip(item, isRail ? toolTip : null);
+            }
         }
     }
 
@@ -133,7 +174,6 @@ public sealed partial class MainWindow : Window
         if (isActive)
         {
             EfficiencyMode.Set(false);
-            EnsureAppWindowInitialized();
             _viewModel.RefreshNow();
         }
     }
@@ -141,154 +181,19 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         Activated -= MainWindow_Activated;
-        NavView.Loaded -= NavView_Loaded;
-        if (_appWindow is not null)
-        {
-            _appWindow.Closing -= AppWindow_Closing;
-            _appWindow.Changed -= AppWindow_Changed;
-        }
-    }
-
-    private void EnsureAppWindowInitialized()
-    {
-        if (_appWindow is not null)
-        {
-            return;
-        }
-
-        try
-        {
-            var hwnd = WindowNative.GetWindowHandle(this);
-            var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
-            _appWindow = AppWindow.GetFromWindowId(windowId);
-            _appWindow.Closing += AppWindow_Closing;
-            _appWindow.Changed += AppWindow_Changed;
-        }
-        catch (Exception ex)
-        {
-            Log.Error(nameof(MainWindow), ex);
-            return;
-        }
-
-        try
-        {
-            var hwnd = WindowNative.GetWindowHandle(this);
-            var scale = Math.Max(96u, GetDpiForWindow(hwnd)) / 96.0;
-            var workArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-            var width = Math.Min((int)Math.Round(900 * scale), workArea.Width);
-            var height = Math.Min((int)Math.Round(820 * scale), workArea.Height);
-            _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(
-                workArea.X + (workArea.Width - width) / 2,
-                workArea.Y + (workArea.Height - height) / 2,
-                width,
-                height));
-            UpdateMinimumWindowSize();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(nameof(MainWindow), ex);
-        }
-    }
-
-    private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args) => UpdateMinimumWindowSize();
-
-    private void UpdateMinimumWindowSize()
-    {
-        try
-        {
-            var dpi = Math.Max(96u, GetDpiForWindow(WindowNative.GetWindowHandle(this)));
-            if (dpi == _windowDpi || _appWindow?.Presenter is not OverlappedPresenter presenter)
-            {
-                return;
-            }
-
-            _windowDpi = dpi;
-            var scale = dpi / 96.0;
-            var workArea = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-            // AppWindow dimensions use physical pixels, unlike the page's logical dimensions.
-            presenter.PreferredMinimumWidth = Math.Min((int)Math.Ceiling(MinWindowWidthDip * scale), workArea.Width);
-            presenter.PreferredMinimumHeight = Math.Min((int)Math.Ceiling(MinWindowHeightDip * scale), workArea.Height);
-        }
-        catch (Exception ex)
-        {
-            _windowDpi = 0;
-            Log.Error(nameof(MainWindow), ex);
-        }
+        _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
+        _placement.Dispose();
     }
 
     private void TrySetWindowIcon()
     {
         try
         {
-            var baseDir = AppContext.BaseDirectory;
-            var assetIconPath = Path.Combine(baseDir, "Assets", "icon.ico");
-            if (File.Exists(assetIconPath))
-            {
-                AppWindow.SetIcon(assetIconPath);
-                return;
-            }
-
-            var rootIconPath = Path.Combine(baseDir, "icon.ico");
-            if (File.Exists(rootIconPath))
-            {
-                AppWindow.SetIcon(rootIconPath);
-                return;
-            }
-
-            var processPath = Environment.ProcessPath;
-            if (!string.IsNullOrWhiteSpace(processPath) && File.Exists(processPath))
-            {
-                try
-                {
-                    AppWindow.SetIcon(processPath);
-                    return;
-                }
-                catch
-                {
-                }
-            }
-
-            var embeddedIconPath = EnsureEmbeddedIconOnDisk();
-            if (!string.IsNullOrWhiteSpace(embeddedIconPath) && File.Exists(embeddedIconPath))
-            {
-                AppWindow.SetIcon(embeddedIconPath);
-            }
+            AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon.ico"));
         }
-        catch
+        catch (Exception ex)
         {
-        }
-    }
-
-    private static string? EnsureEmbeddedIconOnDisk()
-    {
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(_extractedEmbeddedIconPath) && File.Exists(_extractedEmbeddedIconPath))
-            {
-                return _extractedEmbeddedIconPath;
-            }
-
-            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(EmbeddedIconResourceName);
-            if (stream is null)
-            {
-                return null;
-            }
-
-            var iconDirectory = Path.Combine(Path.GetTempPath(), "PulsarBattery");
-            Directory.CreateDirectory(iconDirectory);
-
-            var iconPath = Path.Combine(iconDirectory, "icon.ico");
-            using (var output = File.Create(iconPath))
-            {
-                stream.CopyTo(output);
-            }
-
-            _extractedEmbeddedIconPath = iconPath;
-            return _extractedEmbeddedIconPath;
-        }
-        catch
-        {
-            return null;
+            Log.Error(nameof(MainWindow), ex);
         }
     }
 
@@ -305,13 +210,20 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (Services.AppSettingsService.Current.MinimizeToTrayOnClose && App.IsTrayAvailable)
+        _placement.Save();
+        if (AppSettingsService.Current.MinimizeToTrayOnClose && App.IsTrayAvailable)
         {
             try
             {
                 _viewModel.SetWindowActive(false);
                 sender.Hide();
                 EfficiencyMode.Set(true);
+                if (!AppSettingsService.Current.HasShownTrayHint)
+                {
+                    AppSettingsService.Update(settings => settings with { HasShownTrayHint = true });
+                    // Submitting a toast can block for a second.
+                    Task.Run(NotificationHelper.ShowTrayHint);
+                }
             }
             catch (Exception ex)
             {
@@ -366,7 +278,14 @@ public sealed partial class MainWindow : Window
     {
         if (!_isStopping && !App.IsExitRequested)
         {
-            _viewModel.RefreshNow();
+            if (ContentFrame.Content is MouseSettingsPage page)
+            {
+                _ = page.RefreshAsync();
+            }
+            else
+            {
+                _viewModel.RefreshNow();
+            }
         }
 
         args.Handled = true;
@@ -374,6 +293,24 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Selecting the item also updates the navigation highlight.</summary>
     internal void SelectHistoryTab() => NavView.SelectedItem = HistoryItem;
+
+    internal void SelectSettingsTab()
+    {
+        if (NavView.SettingsItem is { } settingsItem)
+        {
+            NavView.SelectedItem = settingsItem;
+            return;
+        }
+
+        // After a start in the tray, the item exists only once the window has been shown.
+        void SelectOnceLoaded(object sender, RoutedEventArgs e)
+        {
+            NavView.Loaded -= SelectOnceLoaded;
+            NavView.SelectedItem = NavView.SettingsItem;
+        }
+
+        NavView.Loaded += SelectOnceLoaded;
+    }
 
     private void NavigateTo(string tag)
     {
@@ -385,9 +322,42 @@ public sealed partial class MainWindow : Window
             _ => typeof(DashboardPage)
         };
 
-        if (ContentFrame.CurrentSourcePageType != pageType)
+        // Without a navigation stack the frame does not report its current page type.
+        var previousType = ContentFrame.Content?.GetType();
+        if (previousType == pageType)
         {
-            ContentFrame.Navigate(pageType);
+            return;
+        }
+
+        PageEntrance.Stop();
+        // The built-in slide travels sideways and draws the old page across the navigation pane.
+        ContentFrame.Navigate(pageType, null, new SuppressNavigationTransitionInfo());
+        if (previousType is not null && Motion.IsEnabled && ContentFrame.Content is Page page)
+        {
+            var isMovingDown = Array.IndexOf(MenuPages, pageType) > Array.IndexOf(MenuPages, previousType);
+            PageSlide.From = isMovingDown ? PageSlideDistance : -PageSlideDistance;
+
+            // Building a page can take longer than the motion, so the clock starts after the first layout.
+            ContentFrame.Opacity = 0;
+            page.Loaded += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (ReferenceEquals(ContentFrame.Content, page))
+                {
+                    ContentFrame.Opacity = 1;
+                    PageEntrance.Begin();
+                }
+            });
+        }
+
+        FocusSelectedPage();
+    }
+
+    /// <summary>Where the focus goes when its control is gone; WinUI would restart at the top of the window.</summary>
+    internal void FocusSelectedPage()
+    {
+        if (NavView.SelectedItem is Control { FocusState: FocusState.Unfocused } item)
+        {
+            item.Focus(FocusState.Programmatic);
         }
     }
 }

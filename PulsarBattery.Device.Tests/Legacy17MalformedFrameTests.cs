@@ -198,6 +198,26 @@ public sealed class Legacy17MalformedFrameTests
         Assert.Null(Legacy17Protocol.ParseSignalPayload(signal));
     }
 
+    [Theory]
+    [InlineData(0x00, 0x01, 0x00, true)]
+    [InlineData(0x01, 0x01, 0x00, true)]
+    [InlineData(0x00, 0x00, 0x00, false)]
+    [InlineData(0x01, 0x00, 0x00, null)]
+    [InlineData(0x00, 0x01, 0x01, null)]
+    [InlineData(0x00, 0x00, 0x01, null)]
+    [InlineData(0x00, 0x02, 0x00, null)]
+    public void OnlineIsOnlySettledByAFinishedAnswer(byte status, byte reachable, byte busy, bool? expected)
+    {
+        var response = Legacy17Protocol.BuildCommandPacket(0x08, Legacy17Protocol.CmdOnline, [reachable, 0, 0, 0, busy]);
+        response[2] = status;
+        RecalculateChecksum(response);
+        Assert.Equal(expected, Legacy17Protocol.ParseOnlinePayload(response));
+
+        response[16] ^= 1;
+        Assert.Null(Legacy17Protocol.ParseOnlinePayload(response));
+        Assert.Null(Legacy17Protocol.ParseOnlinePayload(BatteryFrame(0x08, 0, 0, 0, 0)));
+    }
+
     [Fact]
     public void InfoRejectsTruncatedAndCorruptCopiesOfTheGoldenFrame()
     {
@@ -215,6 +235,7 @@ public sealed class Legacy17MalformedFrameTests
         Assert.Null(Legacy17Protocol.ParseBatteryPayload(null!));
         Assert.Null(Legacy17Protocol.ParseVersionPayload(null!));
         Assert.Null(Legacy17Protocol.ParseSignalPayload(null!));
+        Assert.Null(Legacy17Protocol.ParseOnlinePayload(null!));
         Assert.Null(Legacy17Protocol.ParseInfoPayload(null!, new byte[4]));
         Assert.Null(Legacy17Protocol.ParseEepromPairs(null!, 1));
         Assert.Null(Legacy17Protocol.ParseDpiStage(null!, 0, 50));

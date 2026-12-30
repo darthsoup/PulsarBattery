@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <!-- xUnit1051 wants a test cancellation token on every async call; this suite runs in under a second. -->
+    <!-- xUnit1051 wants a test cancellation token on every async call; this suite runs in a few seconds. -->
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
   </PropertyGroup>
 
@@ -33,22 +33,31 @@
   <ItemGroup>
     <Compile Include="..\PulsarBattery\Services\AlarmSoundPlayer.cs" Link="App\AlarmSoundPlayer.cs" />
     <Compile Include="..\PulsarBattery\Services\BatteryMonitor.cs" Link="App\BatteryMonitor.cs" />
+    <Compile Include="..\PulsarBattery\Services\LowBatteryNotifier.cs" Link="App\LowBatteryNotifier.cs" />
     <Compile Include="..\PulsarBattery\Services\AppSettings.cs" Link="App\AppSettings.cs" />
     <Compile Include="..\PulsarBattery\Services\AppSettingsService.cs" Link="App\AppSettingsService.cs" />
+    <Compile Include="..\PulsarBattery\Services\SafeFile.cs" Link="App\SafeFile.cs" />
     <Compile Include="..\PulsarBattery\Services\SettingsStore.cs" Link="App\SettingsStore.cs" />
     <Compile Include="..\PulsarBattery\Services\HistoryStore.cs" Link="App\HistoryStore.cs" />
     <Compile Include="..\PulsarBattery\Services\PulsarBatteryReader.cs" Link="App\PulsarBatteryReader.cs" />
     <Compile Include="..\PulsarBattery\Services\SelfInstallService.cs" Link="App\SelfInstallService.cs" />
     <Compile Include="..\PulsarBattery\Services\StartupRegistrationService.cs" Link="App\StartupRegistrationService.cs" />
+    <Compile Include="..\PulsarBattery\Services\SingleInstance.cs" Link="App\SingleInstance.cs" />
+    <Compile Include="..\PulsarBattery\Services\BundleGuard.cs" Link="App\BundleGuard.cs" />
     <Compile Include="..\PulsarBattery\Services\DeviceImageService.cs" Link="App\DeviceImageService.cs" />
+    <Compile Include="..\PulsarBattery\Insights\*.cs" Link="App\%(Filename)%(Extension)" />
     <Compile Include="..\PulsarBattery\Models\BatteryReading.cs" Link="App\BatteryReading.cs" />
+    <Compile Include="..\PulsarBattery\ViewModels\MainViewModel.MouseSettings.cs" Link="App\MainViewModel.MouseSettings.cs" />
     <Compile Include="..\PulsarBattery\Tools\LocalizationService.cs" Link="App\LocalizationService.cs" />
     <Compile Include="..\PulsarBattery\Tools\JsonContext.cs" Link="App\JsonContext.cs" />
     <Compile Include="..\PulsarBattery\Tools\Log.cs" Link="App\Log.cs" />
     <Compile Include="..\PulsarBattery\Tools\Loc.cs" Link="App\Loc.cs" />
+    <Compile Include="..\PulsarBattery\Tools\WindowBounds.cs" Link="App\WindowBounds.cs" />
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\PulsarBattery\Strings\*.json" Link="App\Strings\%(Filename)%(Extension)"
+                      LogicalName="PulsarBattery.Strings.%(Filename)%(Extension)" />
     <Content Include="..\PulsarBattery\Assets\Devices\*.png" Link="Assets\Devices\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

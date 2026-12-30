@@ -487,7 +487,7 @@ internal static class Legacy17Protocol
 
     /// <summary>
     /// Decodes <see cref="CmdRssi"/> to a bar count (4+ excellent, 3 good, 2 fair, 0-1 weak), not a percentage.
-    /// Call only after <see cref="WaitUntilOnline"/>: a sleeping mouse still answers, and its zero is not weak signal.
+    /// Call only once <see cref="ParseOnlinePayload"/> is true: a sleeping mouse still answers, and its zero is not weak signal.
     /// </summary>
     public static int? ParseSignalPayload(IReadOnlyList<byte> payload)
     {
@@ -500,48 +500,22 @@ internal static class Legacy17Protocol
     }
 
     /// <summary>
-    /// Blocks until the mouse itself is reachable. The receiver answers the handshake before it has
-    /// reached the mouse, and anything read in that window times out with no useful explanation.
+    /// Decodes <see cref="CmdOnline"/>: byte 6 is the mouse's own reachability, byte 10 returns to zero once the
+    /// receiver has finished talking to it. Null when the answer settles neither.
     /// </summary>
-    public static bool WaitUntilOnline(
-        HidStream writer,
-        HidStream reader,
-        byte reportId,
-        string transport,
-        ISet<byte> validReportIds,
-        double timeoutSeconds,
-        bool debug,
-        int maxLength)
+    public static bool? ParseOnlinePayload(IReadOnlyList<byte> payload)
     {
-        var packet = BuildPacket(reportId, CmdOnline);
-        var started = Stopwatch.GetTimestamp();
-
-        while (Stopwatch.GetElapsedTime(started).TotalSeconds < timeoutSeconds)
+        if (!HasValidChecksum(payload) || payload[1] != CmdOnline || payload[10] != 0x00)
         {
-            HidHelpers.SendReport(writer, packet, transport);
-            var remainingSeconds = timeoutSeconds - Stopwatch.GetElapsedTime(started).TotalSeconds;
-            var response = ReadResponse(reader, CmdOnline, Math.Min(0.4, remainingSeconds), validReportIds, reportId, null, debug, maxLength);
-
-            // data[5] is the mouse's own reachability and data[9] falls back to
-            // zero once the receiver has finished talking to it.
-            if (response is not null && response[2] == 0x00 && response[6] == 0x01 && response[10] == 0x00)
-            {
-                return true;
-            }
-
-            var remainingMs = (timeoutSeconds - Stopwatch.GetElapsedTime(started).TotalSeconds) * 1000;
-            if (remainingMs >= 1)
-            {
-                System.Threading.Thread.Sleep((int)Math.Min(20, remainingMs));
-            }
+            return null;
         }
 
-        if (debug)
+        return payload[6] switch
         {
-            System.Diagnostics.Debug.WriteLine("legacy17 waitUntilOnline timed out");
-        }
-
-        return false;
+            0x01 => true,
+            0x00 when payload[2] == 0x00 => false,
+            _ => null,
+        };
     }
 
     /// <summary>

@@ -13,7 +13,8 @@ public sealed class CmouseLegacyBackend : IHidBackend
 {
     private const byte ReportId = Legacy17Protocol.OutputReportId;
     private const int PacketLength = 17;
-    private const int DpiStageCount = 6;
+    private const int DpiStageCount = Legacy17DpiCodec.StageCount;
+    private const int DefaultAttempts = 5;
 
     private const ushort AddrReportRate = 0x0000;
     private const ushort AddrMaxDpiStage = 0x0002;
@@ -70,25 +71,37 @@ public sealed class CmouseLegacyBackend : IHidBackend
     private string? _cachedFirmware;
     private string? _cachedDongleFirmware;
     private readonly CmouseSettingsBackupStore _settingsBackupStore;
+    private readonly Func<int, IEnumerable<HidDevice>> _enumerateDevices;
     private readonly object _settingsBackupGate = new();
     private readonly Dictionary<string, string> _persistentlyBackedUpDevices =
         new(StringComparer.OrdinalIgnoreCase);
 
     public CmouseLegacyBackend()
-        : this(new CmouseSettingsBackupStore())
+        : this(new CmouseSettingsBackupStore(), HidHelpers.EnumerateDevices)
     {
     }
 
-    internal CmouseLegacyBackend(CmouseSettingsBackupStore settingsBackupStore)
+    internal CmouseLegacyBackend(
+        CmouseSettingsBackupStore settingsBackupStore,
+        Func<int, IEnumerable<HidDevice>> enumerateDevices)
     {
-        _settingsBackupStore = settingsBackupStore
-            ?? throw new ArgumentNullException(nameof(settingsBackupStore));
+        _settingsBackupStore = settingsBackupStore;
+        _enumerateDevices = enumerateDevices;
     }
 
     public string Name => _lastProfile?.Model.Trim() ?? "Pulsar cMouse";
 
-    public DeviceStatus? ReadBatteryStatus(bool debug)
+    public DeviceStatus? ReadBatteryStatus(bool debug, DeviceTarget? preferred = null)
     {
+        (DeviceStatus Status, HidDevice Device, CmouseDeviceProfile Profile)? fallback = null;
+
+        // Once a mouse was found, a better one answers at once, while silent collections cost their full timeouts on
+        // every read. The other collections of a mouse on the cable have nothing to add at all.
+        int GetAttempts(HidDevice device) =>
+            fallback is not { } found ? DefaultAttempts
+            : found.Status.Presence == MousePresence.OnCable && device.ProductID == found.Device.ProductID ? 0
+            : 2;
+
         DeviceStatus? Read(bool activeSession) => WithSession(
             debug,
             requireOnline: activeSession,
@@ -108,13 +121,21 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 return null;
             }
 
+            var online = activeSession || context.Connection != ConnectionKind.Dongle
+                ? true
+                : ReadMouseOnline(context, debug);
+            if (online == false && fallback is not null)
+            {
+                return null;
+            }
+
             _cachedFirmware ??= ReadVersion(context, Legacy17Protocol.CmdVersion, debug);
 
             int? signal = null;
             string? dongleFirmware = null;
             if (context.Connection == ConnectionKind.Dongle)
             {
-                if (activeSession || IsMouseOnline(context, debug))
+                if (online == true)
                 {
                     var signalFrame = Exchange(
                         context,
@@ -134,7 +155,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 ? HidHelpers.GetProductName(context.Device)
                 : null;
 
-            return new DeviceStatus(
+            var status = new DeviceStatus(
                 percentage,
                 charging,
                 context.Profile.Model.Trim(),
@@ -145,33 +166,44 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 voltageMv,
                 signal,
                 dongleFirmware,
-                ProtocolModelId: (context.Profile.Cid << 8) | context.Profile.Mid);
-        });
+                ProtocolModelId: GetModelId(context.Profile),
+                IsMouseOnline: online != false,
+                Target: CreateTarget(context));
+            if (activeSession || status.Presence == MousePresence.InUse)
+            {
+                return status;
+            }
+
+            // Keep looking: an unreachable mouse may be on the cable by now, and one on the cable may not be the one in use.
+            if (fallback is null || status.Presence > fallback.Value.Status.Presence)
+            {
+                fallback = (status, context.Device, context.Profile);
+            }
+
+            return null;
+        },
+            getAttempts: GetAttempts,
+            firstPath: preferred?.WriterPath);
 
         // The receiver answers battery/status even while the mouse sleeps, so avoid toggling driver mode
         // every poll; fall back to a full cMouse session only when the passive read fails.
-        return Read(activeSession: false) ?? Read(activeSession: true);
-    }
+        if (Read(activeSession: false) is { } inUse)
+        {
+            return inUse;
+        }
 
-    public DeviceSettings? ReadSettings(bool debug) => ReadSettingsSnapshot(debug)?.Values;
+        if (fallback is { } other)
+        {
+            RememberDevice(other.Device.DevicePath, other.Profile);
+            return other.Status;
+        }
 
-    /// <summary>
-    /// Reads the core settings region (plus the PAW3955 DPI region) in ten-byte chunks, pinned to the
-    /// detected HID path so the backup belongs to the same mouse that later writes target.
-    /// </summary>
-    public CmouseSettingsBackup? ReadSettingsBackup(bool debug)
-    {
-        return WithSession(
-            debug,
-            requireOnline: true,
-            announceDriverOnline: true,
-            allowDeviceSwitch: _lastDevicePath is null,
-            context => CreateSettingsBackup(context, debug));
+        return Read(activeSession: true);
     }
 
     public DeviceSettingsSnapshot? ReadSettingsSnapshot(bool debug)
     {
-        var snapshot = WithSession(
+        return WithSession(
             debug,
             requireOnline: true,
             announceDriverOnline: true,
@@ -279,15 +311,8 @@ public sealed class CmouseLegacyBackend : IHidBackend
             _lastSettingsDevicePath = context.Device.DevicePath;
             _lastSettingsProfile = context.Profile;
             _lastSettingsWritable = writable;
-            return new DeviceSettingsSnapshot(values, capabilities);
+            return new DeviceSettingsSnapshot(values, capabilities, CreateTarget(context));
         });
-
-        if (snapshot is null)
-        {
-            ClearSettingsTarget();
-        }
-
-        return snapshot;
     }
 
     public bool SupportsSettingsWrite => _lastSettingsProfile?.WriteEnabled == true
@@ -514,11 +539,13 @@ public sealed class CmouseLegacyBackend : IHidBackend
         bool allowDeviceSwitch,
         Func<SessionContext, T?> action,
         string? requiredDevicePath = null,
-        CmouseDeviceProfile? requiredProfile = null)
+        CmouseDeviceProfile? requiredProfile = null,
+        Func<HidDevice, int>? getAttempts = null,
+        string? firstPath = null)
         where T : class
     {
         var expectedProfile = requiredProfile ?? (allowDeviceSwitch ? null : _lastProfile);
-        foreach (var device in EnumerateCandidates(allowDeviceSwitch, requiredDevicePath))
+        foreach (var device in EnumerateCandidates(allowDeviceSwitch, requiredDevicePath, firstPath))
         {
             HidStream? stream = null;
             SessionContext? context = null;
@@ -536,6 +563,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
                     stream,
                     requireOnline,
                     announceDriverOnline,
+                    getAttempts?.Invoke(device) ?? DefaultAttempts,
                     debug);
                 if (context is null)
                 {
@@ -569,14 +597,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
                 var result = action(context);
                 if (result is not null)
                 {
-                    if (!string.Equals(_lastSettingsDevicePath, device.DevicePath, StringComparison.OrdinalIgnoreCase)
-                        || _lastSettingsProfile != context.Profile)
-                    {
-                        ClearSettingsTarget();
-                    }
-
-                    _lastDevicePath = device.DevicePath;
-                    _lastProfile = context.Profile;
+                    RememberDevice(device.DevicePath, context.Profile);
                     return result;
                 }
             }
@@ -612,6 +633,23 @@ public sealed class CmouseLegacyBackend : IHidBackend
         return null;
     }
 
+    private static int GetModelId(CmouseDeviceProfile profile) => (profile.Cid << 8) | profile.Mid;
+
+    private static DeviceTarget CreateTarget(SessionContext context) =>
+        new(nameof(CmouseLegacyBackend), context.Device.DevicePath, context.Device.DevicePath, GetModelId(context.Profile));
+
+    private void RememberDevice(string devicePath, CmouseDeviceProfile profile)
+    {
+        if (!string.Equals(_lastSettingsDevicePath, devicePath, StringComparison.OrdinalIgnoreCase)
+            || _lastSettingsProfile != profile)
+        {
+            ClearSettingsTarget();
+        }
+
+        _lastDevicePath = devicePath;
+        _lastProfile = profile;
+    }
+
     private void ClearSettingsTarget()
     {
         _lastSettingsDevicePath = null;
@@ -621,14 +659,14 @@ public sealed class CmouseLegacyBackend : IHidBackend
 
     private IEnumerable<HidDevice> EnumerateCandidates(
         bool allowDeviceSwitch,
-        string? requiredDevicePath = null)
+        string? requiredDevicePath,
+        string? firstPath)
     {
-        var preferredPath = requiredDevicePath ?? _lastDevicePath;
-        var candidates = HidHelpers.EnumerateDevices(
-                CmouseDeviceCatalog.VendorId,
-                device => CmouseDeviceCatalog.ProductIds.Contains(device.ProductID)
-                          && SafeLength(device.GetMaxOutputReportLength) >= PacketLength
-                          && SafeLength(device.GetMaxInputReportLength) >= PacketLength)
+        var preferredPath = requiredDevicePath ?? firstPath ?? _lastDevicePath;
+        var candidates = _enumerateDevices(CmouseDeviceCatalog.VendorId)
+            .Where(device => CmouseDeviceCatalog.ProductIds.Contains(device.ProductID)
+                             && SafeLength(device.GetMaxOutputReportLength) >= PacketLength
+                             && SafeLength(device.GetMaxInputReportLength) >= PacketLength)
             .OrderByDescending(device => string.Equals(
                 device.DevicePath,
                 preferredPath,
@@ -652,6 +690,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
         HidStream stream,
         bool requireOnline,
         bool announceDriverOnline,
+        int attempts,
         bool debug)
     {
         var maxLength = Math.Max(PacketLength, SafeLength(device.GetMaxInputReportLength));
@@ -660,7 +699,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
         Span<byte> challenge = stackalloc byte[4];
         System.Security.Cryptography.RandomNumberGenerator.Fill(challenge);
         var infoFrame = Exchange(
-            new SessionContext(device, stream, null!, ConnectionKind.Unknown, null, maxLength, DriverOnline: false),
+            new SessionContext(device, stream, null!, ConnectionKind.Unknown, null, maxLength, attempts, DriverOnline: false),
             Legacy17Protocol.BuildInfoPacket(ReportId, challenge),
             Legacy17Protocol.CmdInfo,
             requireStatusZero: true,
@@ -697,6 +736,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
             decodedConnection?.Kind ?? ConnectionKind.Unknown,
             decodedConnection?.LinkRateHz,
             maxLength,
+            attempts,
             DriverOnline: false);
 
         if (requireOnline && !WaitUntilOnline(context, debug))
@@ -737,14 +777,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         while (System.Diagnostics.Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(3))
         {
-            var response = Exchange(
-                context,
-                Legacy17Protocol.BuildOnlinePacket(ReportId, hold: null),
-                Legacy17Protocol.CmdOnline,
-                requireStatusZero: false,
-                debug,
-                attempts: 1);
-            if (response is not null && response.Length > 10 && response[6] == 1 && response[10] == 0)
+            if (ReadMouseOnline(context, debug) == true)
             {
                 return true;
             }
@@ -755,7 +788,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
         return false;
     }
 
-    private static bool IsMouseOnline(SessionContext context, bool debug)
+    private static bool? ReadMouseOnline(SessionContext context, bool debug)
     {
         var response = Exchange(
             context,
@@ -764,10 +797,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
             requireStatusZero: false,
             debug,
             attempts: 1);
-        return response is not null
-            && response.Length > 10
-            && response[6] == 1
-            && response[10] == 0;
+        return response is null ? null : Legacy17Protocol.ParseOnlinePayload(response);
     }
 
     private static bool TrySetDriverOnline(SessionContext context, bool online, bool debug)
@@ -921,9 +951,9 @@ public sealed class CmouseLegacyBackend : IHidBackend
         byte expectedCommand,
         bool requireStatusZero,
         bool debug,
-        int attempts = 5)
+        int? attempts = null)
     {
-        for (var attempt = 0; attempt < attempts; attempt++)
+        for (var attempt = 0; attempt < (attempts ?? context.Attempts); attempt++)
         {
             HidHelpers.DrainInput(context.Stream, 4, context.MaxInputLength);
             HidHelpers.SendReport(context.Stream, packet, "output");
@@ -1029,17 +1059,12 @@ public sealed class CmouseLegacyBackend : IHidBackend
             desired.Add((AddrPerformanceSleep, encoded));
         }
 
-        var targetStage = changes.DpiStage;
-        if (targetStage is null && changes.Dpi is not null)
-        {
-            var currentStageBlock = ReadBlock(context, AddrCurrentDpi, 2, debug);
-            targetStage = DecodeCheckedValue(currentStageBlock, 0);
-        }
-
         if (changes.Dpi is int dpi)
         {
-            if (targetStage is not >= 1
+            var activeStage = DecodeCheckedValue(ReadBlock(context, AddrCurrentDpi, 2, debug), 0);
+            if (changes.GetDpiTargetStage(activeStage) is not int targetStage
                 || configuredStageCount is not byte stageCount
+                || targetStage < 1
                 || targetStage > stageCount)
             {
                 return null;
@@ -1052,11 +1077,10 @@ public sealed class CmouseLegacyBackend : IHidBackend
             }
 
             desired.Add((
-                Legacy17DpiCodec.StageAddress(context.Profile.Sensor, targetStage.Value - 1),
+                Legacy17DpiCodec.StageAddress(context.Profile.Sensor, targetStage - 1),
                 dpiBlock));
         }
-
-        if (changes.DpiStage is int stage)
+        else if (changes.DpiStage is int stage)
         {
             if (configuredStageCount is not byte stageCount || stage > stageCount)
             {
@@ -1262,6 +1286,7 @@ public sealed class CmouseLegacyBackend : IHidBackend
         ConnectionKind Connection,
         int? LinkRateHz,
         int MaxInputLength,
+        int Attempts,
         bool DriverOnline);
 
     private sealed record WriteOperation(ushort Address, byte[] Desired, byte[] Original);
