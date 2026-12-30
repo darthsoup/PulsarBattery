@@ -311,9 +311,13 @@ public sealed class HistoryTimelineTests : IDisposable
         Assert.Equal((new DateTime(2026, 5, expectedDay), expectedTime), (shown[0].Date, ((HistoryEntry)shown[0][0]).TimeText));
     }
 
-    [Fact]
-    public void DaysAreNamedForScreenReaders()
+    [Theory]
+    // 26 hours apart, so one of them always has another date than the clock of the PC.
+    [InlineData("Dateline Standard Time")]
+    [InlineData("Line Islands Standard Time")]
+    public void DaysAreNamedForScreenReaders(string zone)
     {
+        SetLocalTimeZone(TimeZoneInfo.FindSystemTimeZoneById(zone));
         var now = DateTimeOffset.Now;
 
         Assert.Equal("Today", Assert.Single(HistoryTimeline.Build([Reading(now, 50)])).ToString());

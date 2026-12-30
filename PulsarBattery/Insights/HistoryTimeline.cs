@@ -130,7 +130,7 @@ public sealed partial class HistoryDay : ObservableCollection<object>
 
     internal TimeZoneInfo Zone { get; } = TimeZoneInfo.Local;
 
-    public string Title => DurationText.Day(Date, DateTime.Now.Date);
+    public string Title => DurationText.Day(Date, LocalCalendar.At(DateTimeOffset.Now).Today);
 
     public string Summary
     {
