@@ -133,13 +133,7 @@ public sealed partial class DashboardPage : Page
         }
 
         VisualStateManager.GoToState(this, state + "Battery", useTransitions: true);
-        var label = Loc.T(state switch
-        {
-            BatteryRingState.Stale => "Last known battery level",
-            BatteryRingState.Low => "Low battery",
-            _ => "Battery level",
-        });
-        AutomationProperties.SetName(PercentageText, $"{label}: {viewModel.PercentageText}");
+        AutomationProperties.SetName(PercentageText, viewModel.LevelDescription);
     }
 
     // The ring owns the timing; the number only follows, so both always arrive together.

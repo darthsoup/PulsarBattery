@@ -1,6 +1,7 @@
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -43,6 +44,7 @@ public sealed partial class SettingsPage : Page
     private bool _isChoosingSound;
     private bool _isSoundPlaying;
     private (bool IsToastShown, AlarmProgress Alarm) _shownTestResult;
+    private string? _knownTaskbarHint;
 
     // The player does not report the end of a sound, so this runs while one plays.
     private readonly DispatcherTimer _soundTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
@@ -79,12 +81,14 @@ public sealed partial class SettingsPage : Page
         Unsubscribe();
         if (ViewModel is { } viewModel)
         {
-            _subscribedViewModel = viewModel;
-            viewModel.PropertyChanged += ViewModel_PropertyChanged;
-
             viewModel.RefreshStartWithWindows();
             ApplyStartWithWindowsToggleState(viewModel.StartWithWindows);
             SyncSettingsControls(viewModel);
+            _knownTaskbarHint = AutomationProperties.GetHelpText(TaskbarDisplayPicker);
+
+            // Last: an event before the first sync would read the placeholder of the taskbar card aloud.
+            _subscribedViewModel = viewModel;
+            viewModel.PropertyChanged += ViewModel_PropertyChanged;
         }
 
         _subscribedWindow = App.MainWindow;
@@ -149,6 +153,29 @@ public sealed partial class SettingsPage : Page
         }
 
         SyncSettingsControls(viewModel, e.PropertyName);
+        AnnounceTaskbarDisplay(viewModel);
+    }
+
+    /// <summary>The text changes by itself or while the focus is already inside the group, so nothing else would read it.</summary>
+    private void AnnounceTaskbarDisplay(MainViewModel viewModel)
+    {
+        var hint = AutomationProperties.GetHelpText(TaskbarDisplayPicker);
+        // Silent until the taskbar has answered: a screen reader would read a first guess to its end before the truth.
+        if (hint == _knownTaskbarHint || (viewModel.TaskbarDisplay == 2 && viewModel.TaskbarStripPlace == TaskbarStripPlace.Unknown))
+        {
+            return;
+        }
+
+        _knownTaskbarHint = hint;
+        // The page lives on while the window is closed to the tray, and the strip comes and goes without anybody here.
+        if (viewModel.IsWindowActive)
+        {
+            FrameworkElementAutomationPeer.FromElement(TaskbarDisplayPicker)?.RaiseNotificationEvent(
+                AutomationNotificationKind.ActionCompleted,
+                AutomationNotificationProcessing.CurrentThenMostRecent,
+                hint,
+                nameof(SettingsPage));
+        }
     }
 
     // Users come back from the Windows notification settings, so the hint must follow.
@@ -194,12 +221,10 @@ public sealed partial class SettingsPage : Page
                 ThemePicker.SelectedValue = Array.IndexOf(Themes, viewModel.Theme);
             if (Changed(nameof(MainViewModel.MinimizeToTrayOnClose)))
                 MinimizeToTrayToggle.IsOn = viewModel.MinimizeToTrayOnClose;
-            if (Changed(nameof(MainViewModel.ShowBatteryInTray)))
-                ShowBatteryInTrayToggle.IsOn = viewModel.ShowBatteryInTray;
-            if (Changed(nameof(MainViewModel.UseTaskbarStrip)))
+            if (Changed(nameof(MainViewModel.TaskbarDisplay)) || Changed(nameof(MainViewModel.TaskbarStripPlace)))
             {
-                TaskbarDisplayPicker.SelectedValue = viewModel.UseTaskbarStrip ? 1 : 0;
-                ShowBatteryInTrayCard.IsEnabled = !viewModel.UseTaskbarStrip;
+                TaskbarDisplayPicker.SelectedValue = viewModel.TaskbarDisplay;
+                LabelTaskbarDisplay(viewModel.TaskbarDisplay, viewModel.TaskbarStripPlace);
             }
         }
         finally
@@ -251,8 +276,6 @@ public sealed partial class SettingsPage : Page
             viewModel.PlayAlarmOnAllAudioDevices = PlayAlarmOnAllAudioDevicesToggle.IsOn;
         else if (ReferenceEquals(sender, MinimizeToTrayToggle))
             viewModel.MinimizeToTrayOnClose = MinimizeToTrayToggle.IsOn;
-        else if (ReferenceEquals(sender, ShowBatteryInTrayToggle))
-            viewModel.ShowBatteryInTray = ShowBatteryInTrayToggle.IsOn;
     }
 
     private void ThemePicker_SelectionRequested(object? sender, int index)
@@ -267,7 +290,7 @@ public sealed partial class SettingsPage : Page
     {
         if (!_isUpdatingSettings && ViewModel is { } viewModel)
         {
-            viewModel.UseTaskbarStrip = index == 1;
+            viewModel.TaskbarDisplay = index;
         }
     }
 
@@ -376,15 +399,13 @@ public sealed partial class SettingsPage : Page
             Loc.T("Runs in the background as soon as you sign in."));
         Label(MinimizeToTrayCard, MinimizeToTrayToggle, Loc.T("Keep running when the window is closed"),
             Loc.T("The app stays next to the clock and keeps warning you. When this is off, closing the window exits the app."));
-        Label(TaskbarDisplayCard, TaskbarDisplayPicker, Loc.T("Taskbar display"),
-            Loc.T("The strip is larger and sits next to the clock. Without room for it, the icon appears instead."));
+        LabelTaskbarDisplay(0, TaskbarStripPlace.Unknown);
         TaskbarDisplayPicker.SetOptions(
         [
-            new SegmentOption(0, Loc.T("Icon")),
-            new SegmentOption(1, Loc.T("Strip")),
+            new SegmentOption(0, Loc.T("Off")),
+            new SegmentOption(1, Loc.T("Percentage")),
+            new SegmentOption(2, Loc.T("Mouse and percentage")),
         ]);
-        Label(ShowBatteryInTrayCard, ShowBatteryInTrayToggle, Loc.T("Battery level next to the clock"),
-            Loc.T("Shows the percentage instead of the app logo. No icon? Drag it out of the menu behind the arrow."));
 
         AboutExpander.Description = Loc.T("Watches the battery of your Pulsar mouse and warns you before it runs out.");
         VersionText.Text = string.Format(CultureInfo.CurrentCulture, Loc.T("Version {0}"), GetAppVersion());
@@ -395,6 +416,17 @@ public sealed partial class SettingsPage : Page
         DataFolderCard.Header = Loc.T("Open data folder");
         DataFolderCard.Description = Loc.T("Contains your settings and the battery history.");
     }
+
+    private void LabelTaskbarDisplay(int display, TaskbarStripPlace place) =>
+        Label(TaskbarDisplayCard, TaskbarDisplayPicker, Loc.T("Battery level on the taskbar"), (display, place) switch
+        {
+            (0, _) => Loc.T("The icon next to the clock shows the app logo. Point to it for the battery level."),
+            // Also true for the strip until the taskbar has answered.
+            (1, _) or (_, TaskbarStripPlace.Unknown) => Loc.T("Shown in the icon next to the clock. Hidden? Drag it out from behind the arrow."),
+            (_, TaskbarStripPlace.NoRoom) => Loc.T("No free space found on the taskbar. The icon shows the percentage."),
+            (_, TaskbarStripPlace.AtSide) => Loc.T("Not possible with the taskbar at the side. The icon shows the percentage."),
+            _ => Loc.T("Shown on the taskbar. Click it to see more, double-click it to open the app."),
+        });
 
     private static void Label(SettingsCard card, FrameworkElement input, string header, string description, string? unit = null)
     {

@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using PulsarBattery.Pages;
 using PulsarBattery.Services;
@@ -12,6 +13,7 @@ using PulsarBattery.ViewModels;
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Windows.System;
@@ -296,6 +298,12 @@ public sealed partial class MainWindow : Window
 
     internal void SelectSettingsTab()
     {
+        // The dialog wants its answer first, and the page behind it would take its focus.
+        if (Content.XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is ContentDialog))
+        {
+            return;
+        }
+
         if (NavView.SettingsItem is { } settingsItem)
         {
             NavView.SelectedItem = settingsItem;

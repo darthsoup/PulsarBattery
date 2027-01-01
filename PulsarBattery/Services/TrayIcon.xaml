@@ -5,7 +5,49 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:tb="using:H.NotifyIcon">
 
-    <!-- IconSource races the library's async updates and overwrites our rendered icon on DPI changes.
-         Assign Icon only through the renderer's UI-thread path. -->
-    <tb:TaskbarIcon x:Name="TaskbarIcon" NoLeftClickDelay="True" />
+    <!-- WM_CONTEXTMENU comes for the menu key and after every right click, so it alone opens the menu.
+         With MenuActivation on, a right click would open it twice. -->
+    <tb:TaskbarIcon
+        x:Name="TaskbarIcon"
+        MenuActivation="None">
+
+        <!-- IconSource races the library's async updates and overwrites our rendered icon on DPI changes.
+             Assign Icon only through the renderer's UI-thread path. -->
+
+        <tb:TaskbarIcon.ContextFlyout>
+            <!-- With animations on, Escape leaves the invisible window of the library on the screen, swallowing clicks. -->
+            <MenuFlyout AreOpenCloseAnimationsEnabled="False">
+                <!-- Bold marks the default action, the one a double click on the icon runs. -->
+                <MenuFlyoutItem
+                    x:Name="OpenMenuItem"
+                    FontWeight="SemiBold"
+                    Loaded="OpenMenuItem_Loaded"
+                    PreviewKeyDown="OpenMenuItem_PreviewKeyDown">
+                    <MenuFlyoutItem.Icon>
+                        <FontIcon Glyph="&#xE8A7;" />
+                    </MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+
+                <MenuFlyoutItem x:Name="RefreshMenuItem">
+                    <MenuFlyoutItem.Icon>
+                        <FontIcon Glyph="&#xE72C;" />
+                    </MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+
+                <MenuFlyoutItem x:Name="SettingsMenuItem">
+                    <MenuFlyoutItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+
+                <MenuFlyoutSeparator />
+
+                <MenuFlyoutItem x:Name="ExitMenuItem">
+                    <MenuFlyoutItem.Icon>
+                        <FontIcon Glyph="&#xE7E8;" />
+                    </MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+            </MenuFlyout>
+        </tb:TaskbarIcon.ContextFlyout>
+    </tb:TaskbarIcon>
 </UserControl>

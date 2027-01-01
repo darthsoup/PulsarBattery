@@ -13,7 +13,7 @@ Pulsar Battery is a small Windows app that keeps an eye on the battery of your P
 
 ## Features
 
-- **Battery at a glance**: charge, charging state and estimated time left on the dashboard, and the percentage in the tray icon. A larger taskbar strip can take the place of the icon.
+- **Battery at a glance**: charge, charging state and estimated time left on the dashboard, and the percentage in the icon next to the clock. Click the icon for a quick look, double-click it for the window. Under **Settings > Battery level on the taskbar** you can add a mouse symbol with the percentage to the taskbar, or turn the percentage off.
 - **Low battery warnings**: a Windows notification and an alarm sound, with a second threshold for the moment you lock Windows. Each can be turned off. You can use your own sound and play it on all audio outputs at once.
 - **History**: charts of the last weeks and an export of all readings as CSV.
 - **Mouse settings**: DPI stages, polling rate and more, read from the mouse and written back to it.
@@ -33,7 +33,7 @@ Turn on **Settings > Start with Windows**. The app then moves to `%LOCALAPPDATA%
 
 To update, run the new version and confirm that it replaces the installed one. If it does not ask, turn on the same switch. Your settings and history stay.
 
-To remove the app, turn the switch off, exit the app from its tray icon and delete these files and folders:
+To remove the app, turn the switch off, exit the app (right-click its icon next to the clock, then **Exit**) and delete these files and folders:
 
 - `%LOCALAPPDATA%\Programs\PulsarBattery`: the installed app
 - `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Pulsar Battery.lnk`: its entry in the Start menu
@@ -79,6 +79,7 @@ The app makes one kind of network request: it downloads the picture of your mous
 - **The mouse is not found**: move it to wake it up, check the receiver or connect the USB cable. Close other software that configures the mouse, such as Pulsar's own.
 - **No warning appears**: use **Settings > Test warning**. If you hear the alarm but see nothing, turn off "Do not disturb" in Windows and allow notifications from the app.
 - **The tray icon is hidden**: Windows puts new icons behind the arrow next to the clock. Drag it from there to the taskbar.
+- **The mouse symbol does not appear in the taskbar**: choose **Mouse and percentage** under **Settings > Battery level on the taskbar**. If it is chosen, the text there says why the symbol is missing: no free space in the taskbar of the main monitor, or a taskbar at the left or right edge of the screen. The icon next to the clock then shows the percentage. Windows does not officially support the symbol, so an update can break it.
 - **The first start is slow**: the app unpacks itself to `%TEMP%\.net` once per version.
 - **Something else is wrong**: exit the app, start it with `PulsarBattery.exe --verbose` and attach `log.txt` to your issue.
 
@@ -103,7 +104,7 @@ dotnet publish .\PulsarBattery\PulsarBattery.csproj -c Release -p:Platform=x64 -
 
 The last command writes the single-file app to `PulsarBattery\bin\Publish\win-x64\`. Only this build can start with Windows. The tests need no mouse.
 
-Local builds have the version `0.0.0-dev`. If the installed app is running, exit it from its tray icon first. Otherwise your build only brings that copy to the front and closes. To publish a release, push a tag such as `v1.2.3`: the release workflow tests, builds and uploads the ZIP file with its checksum. The tag needs exactly three numbers.
+Local builds have the version `0.0.0-dev`. If the installed app is running, exit it first (right-click its icon next to the clock, then **Exit**). Otherwise your build only brings that copy to the front and closes. To publish a release, push a tag such as `v1.2.3`: the release workflow tests, builds and uploads the ZIP file with its checksum. The tag needs exactly three numbers.
 
 `H.NotifyIcon.WinUI` stays on the prerelease `2.5.0-beta.3`, because the stable `2.4.1` can ignore the first click on the tray icon after a background start. Switch back once a stable version contains [both](https://github.com/HavenDV/H.NotifyIcon/commit/1c1eea68a9127f5a3452ff9dc37b927a932edea0) [fixes](https://github.com/HavenDV/H.NotifyIcon/commit/e254c9a193e2d860693d0494a8b4bdd6b39a6d84).
 

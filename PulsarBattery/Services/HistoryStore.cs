@@ -205,7 +205,7 @@ internal sealed class HistoryStore
                 reading.Timestamp >= DateTimeOffset.UnixEpoch &&
                 !string.IsNullOrWhiteSpace(reading.Model) &&
                 reading.Model.Length <= MaxModelNameLength)
-            .Select(reading => reading with { Model = reading.Model.Trim() })
+            .Select(reading => reading with { Model = ModelName.Correct(reading.Model.Trim()) })
             .Distinct()
             .OrderByDescending(reading => reading.Timestamp)
             .Take(MaxEntries)

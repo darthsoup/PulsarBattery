@@ -1,3 +1,4 @@
+using PulsarBattery.Models;
 using PulsarBattery.Tools;
 using System;
 
@@ -10,11 +11,11 @@ internal sealed record WindowPlacement(int X, int Y, int Width, int Height, bool
 /// <summary>
 /// Defaults are constructor parameters because source-generated JSON ignores property initializers for missing fields.
 /// </summary>
-/// <param name="ShowBatteryInTray">True renders the battery percentage as the tray icon; false shows the app icon.</param>
+/// <param name="ShowBatteryInTray">True shows the percentage in the tray icon; false shows the app icon.</param>
 /// <param name="Language">Locale override (e.g. "de-DE"); null means follow the system language.</param>
 /// <param name="Theme">"light" or "dark"; null means follow the Windows app mode.</param>
 /// <param name="UntestedNoticeClosedFor">Model whose notice on the mouse page the user has closed.</param>
-/// <param name="UseTaskbarStrip">True shows the taskbar strip; the tray icon then only appears when the strip cannot.</param>
+/// <param name="UseTaskbarStrip">True shows the taskbar strip; the tray icon then shows the logo, or the percentage while the strip cannot be shown.</param>
 internal sealed record AppSettings(
     double PollIntervalMinutes = 1.0,
     double LogIntervalMinutes = 5.0,
@@ -66,6 +67,7 @@ internal sealed record AppSettings(
             Language = LocalizationService.NormalizeLocale(settings.Language),
             Theme = NormalizeTheme(settings.Theme),
             Window = settings.Window is { Width: > 0, Height: > 0, Dpi: > 0 } ? settings.Window : null,
+            UntestedNoticeClosedFor = settings.UntestedNoticeClosedFor is { } model ? ModelName.Correct(model) : null,
         };
     }
 

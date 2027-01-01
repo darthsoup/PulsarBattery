@@ -46,6 +46,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private bool _hasCompletedRead;
     private int _missedReads;
     private bool _isWindowActive;
+    private TaskbarStripPlace _taskbarStripPlace;
     private int _batteryPercentage;
     private bool _isCharging;
     private string _modelName;
@@ -126,6 +127,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public string PercentageText => DurationText.Percent(BatteryPercentage);
 
+    /// <summary>What a screen reader says for the bare number.</summary>
+    public string LevelDescription => $"{Loc.T(RingState switch
+    {
+        BatteryRingState.Stale => "Last known battery level",
+        BatteryRingState.Low => "Low battery",
+        BatteryRingState.Charging => BatteryPercentage >= 100 ? "Fully charged" : "Charging",
+        _ => "Battery level",
+    })}: {PercentageText}";
+
     public bool IsCharging
     {
         get => _isCharging;
@@ -199,7 +209,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         return char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..];
     }
 
-    /// <summary>Drives every state color of the interface; Low mirrors <see cref="TrayIconState"/>.IsLow.</summary>
+    /// <summary>Drives every state color, in the window as in the taskbar.</summary>
     public BatteryRingState RingState =>
         !IsDeviceConnected && (_hasCompletedRead || !HasInitialData) ? BatteryRingState.Stale
         : IsCharging ? BatteryRingState.Charging
@@ -208,18 +218,36 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     /// <summary>Snapshot for <see cref="Services.TrayIconRenderer"/>, which draws the icon in code.</summary>
     public TrayIconState TrayIconState => new(
-        ShowBattery: ShowBatteryInTray,
+        ShowBattery: _showBatteryInTray || _useTaskbarStrip,
         HasData: HasInitialData,
-        IsStale: !IsDeviceConnected,
+        IsStale: RingState == BatteryRingState.Stale,
         Percentage: BatteryPercentage,
         IsCharging: IsCharging,
-        IsLow: IsDeviceConnected && !IsCharging && BatteryPercentage < AlertThresholdUnlockedPercent);
+        IsLow: RingState == BatteryRingState.Low);
 
-    public string TrayTooltipText => HasInitialData
-        ? $"{ModelName}: {DurationText.Percent(BatteryPercentage)}\n{EstimateText}"
-        : "Pulsar Battery";
+    /// <summary>One fact per line; also the name of the icon for screen readers.</summary>
+    public string TrayTooltipText
+    {
+        get
+        {
+            if (!HasInitialData)
+            {
+                return "Pulsar Battery\n" + Loc.T(NoDeviceFound ? "No Pulsar mouse found" : "Looking for your mouse");
+            }
+
+            var low = RingState == BatteryRingState.Low ? Loc.T("Low battery") + "\n" : string.Empty;
+            // Without an estimate the other text is only "On battery", which says nothing about a mouse.
+            var state = IsDeviceConnected && !IsCharging && !HasEstimate ? ConnectionStatusText : EstimateText;
+            return $"{ModelName}: {PercentageText}\n{low}{state}";
+        }
+    }
 
     internal DateTimeOffset? LastUpdated => _lastUpdated;
+
+    internal bool HasEstimate => _timeRemaining is not null;
+
+    /// <summary>Until the first answer of a run, only the stored level is known.</summary>
+    internal bool IsConnecting => !_hasCompletedRead;
 
     /// <summary>The strip shows the same facts as the tray icon.</summary>
     internal TaskbarStripState TaskbarStripState
@@ -232,8 +260,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 IsCharging: icon.IsCharging,
                 IsLow: icon.IsLow,
                 IsStale: icon.IsStale,
-                Title: TrayTooltipText.Replace("\n", ", ", StringComparison.Ordinal));
+                Title: TrayTooltipText);
         }
+    }
+
+    /// <summary>Told by the tray icon, for the settings page.</summary>
+    internal TaskbarStripPlace TaskbarStripPlace
+    {
+        get => _taskbarStripPlace;
+        set => SetProperty(ref _taskbarStripPlace, value);
     }
 
     private void NotifyTrayProperties()
@@ -388,10 +423,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public void SetWindowActive(bool active) => _isWindowActive = active;
 
-    /// <summary>An explicit refresh; includes the mouse settings while someone can see them.</summary>
-    public Task RefreshAsync() => UpdateBatteryStatusAsync(refreshSettings: _isWindowActive);
+    internal bool IsWindowActive => _isWindowActive;
 
-    public void RefreshNow() => _ = RefreshAsync();
+    /// <summary>A refresh outside the routine; includes the mouse settings while someone can see them.</summary>
+    /// <param name="isRequested">False when nobody asked for it, so the ring does not answer.</param>
+    public Task RefreshAsync(bool isRequested = true) => UpdateBatteryStatusAsync(refreshSettings: _isWindowActive, isRequested);
+
+    public void RefreshNow(bool isRequested = true) => _ = RefreshAsync(isRequested);
 
     public async Task ClearHistoryAsync()
     {
@@ -523,7 +561,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void FlushHistory() => SaveHistoryAsync().Wait(HistoryFlushTimeout);
 
-    private async Task UpdateBatteryStatusAsync(bool refreshSettings = false)
+    private async Task UpdateBatteryStatusAsync(bool refreshSettings = false, bool isRequested = false)
     {
         if (!_isRunning || !_isHistoryLoaded || !await _batteryUpdateLock.WaitAsync(0))
         {
@@ -531,6 +569,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
 
         var lifecycleVersion = _lifecycleVersion;
+        var wasWindowActive = _isWindowActive;
         try
         {
             // .NET caches the zone for the life of the process; a laptop that travels would keep the old offset.
@@ -548,8 +587,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 return;
             }
 
-            HandleReading(status, refreshSettings);
-            await ReadSettingsWithStatusAsync(refreshSettings, lifecycleVersion);
+            HandleReading(status, isRequested);
+            // A window that opened meanwhile asked for them too, but found this read running.
+            await ReadSettingsWithStatusAsync(refreshSettings || (_isWindowActive && !wasWindowActive), lifecycleVersion);
         }
         catch (Exception ex)
         {

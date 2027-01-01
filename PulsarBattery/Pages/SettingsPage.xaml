@@ -256,19 +256,18 @@
                     </settingscontrols:SettingsCard>
 
                     <settingscontrols:SettingsCard x:Name="TaskbarDisplayCard">
-                        <settingscontrols:SettingsCard.HeaderIcon>
-                            <FontIcon Glyph="&#xE7F4;" />
-                        </settingscontrols:SettingsCard.HeaderIcon>
-                        <controls:SegmentedPicker x:Name="TaskbarDisplayPicker"
-                                                  MinWidth="240"
-                                                  SelectionRequested="TaskbarDisplayPicker_SelectionRequested" />
-                    </settingscontrols:SettingsCard>
-
-                    <settingscontrols:SettingsCard x:Name="ShowBatteryInTrayCard">
+                        <!-- Beside the wide choices the long text would shrink to a column of eight lines in a narrow window. -->
+                        <settingscontrols:SettingsCard.Resources>
+                            <x:Double x:Key="SettingsCardWrapThreshold">640</x:Double>
+                        </settingscontrols:SettingsCard.Resources>
                         <settingscontrols:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xEBA5;" />
                         </settingscontrols:SettingsCard.HeaderIcon>
-                        <ToggleSwitch x:Name="ShowBatteryInTrayToggle" Toggled="SettingsToggle_Toggled" />
+                        <!-- Larger text turns the choices into a drop-down here, before they squeeze the description. -->
+                        <controls:SegmentedPicker x:Name="TaskbarDisplayPicker"
+                                                  MinWidth="240"
+                                                  MaxWidth="340"
+                                                  SelectionRequested="TaskbarDisplayPicker_SelectionRequested" />
                     </settingscontrols:SettingsCard>
                 </StackPanel>
 

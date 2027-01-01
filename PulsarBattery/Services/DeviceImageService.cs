@@ -71,8 +71,8 @@ internal static class DeviceImageService
         if (Contains(value, "Bruce Lee")) return Cdn("PulsarxBruceLee_X2-CrazyLight_Mini_GamingMouse_Front_main.png");
         if (Contains(value, "Pikachu")) return Cdn("PulsarPokemonPikachuX2CrazyLightGamingMouse_001_69e1354a-4aac-4386-98be-d9a3866b0f91.png");
         if (Contains(value, "Blue Archive")) return Cdn("Pulsar-BlueArchive-Hoshino-X2_01-medium.png");
-        if (Contains(value, "T1 Edition(Red)")) return Cdn("Pulsar-T1-X2CrazyLight-Gaming-Mouse_Red_001_74d44e10-5503-4d06-9ae9-313b0b7151bc.png");
-        if (Contains(value, "T1 Edition(Black)")) return Cdn("Pulsar-T1-X2CrazyLight-Gaming-Mouse_Black_001_e2f396ad-805f-4f1e-84a2-1e2182bb920d.png");
+        if (Contains(value, "T1 Edition (Red)")) return Cdn("Pulsar-T1-X2CrazyLight-Gaming-Mouse_Red_001_74d44e10-5503-4d06-9ae9-313b0b7151bc.png");
+        if (Contains(value, "T1 Edition (Black)")) return Cdn("Pulsar-T1-X2CrazyLight-Gaming-Mouse_Black_001_e2f396ad-805f-4f1e-84a2-1e2182bb920d.png");
         if (Contains(value, "PRX") && !Contains(value, "Medium")) return Cdn("Pulsar-PRX-X2v3-wireless-Gaming-Mouse_size1_01_mini.png");
 
         // Pro-series and sensor-family models.
