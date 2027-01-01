@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -22,29 +23,24 @@ public readonly record struct TrayIconState(
 
 /// <summary>
 /// Renders the tray icon at the exact physical tray size so the shell never rescales it; digits are
-/// GraphicsPath outlines rasterized at 4x and bicubic-downscaled. Produced Icons are NON-owning wrappers.
+/// GraphicsPath outlines on whole pixels. Produced Icons are NON-owning wrappers.
 /// </summary>
 internal sealed class TrayIconRenderer : IDisposable
 {
     private const int SmCxSmIcon = 49;
     private const uint MonitorDefaultToPrimary = 1;
 
-    // Contrast halo keeps digits readable over tinted taskbars; the em factors below leave room for it.
-    private const int OutlinePx = 1;
+    // Segoe UI Semibold in em. Its 1 is narrower than the other digits.
+    private const float DigitWidth = 0.555f;
+    private const float OneWidth = 0.402f;
+    private const float DigitHeight = 0.7f;
+    private const float SideBearing = 0.04f;
 
-    // Supersampling factor: halo stroke and glyph curves rasterize at this scale, then bicubic-downscale.
-    private const int TextScale = 4;
+    // More than the strip has: at 100 % the dash without a mouse would be gone on a tinted taskbar.
+    private const int StaleAlpha = 166;
 
-    // The last known level of a sleeping mouse stays readable but clearly is not a live value.
-    private const float StaleOpacity = 0.55f;
-
-    private static readonly Color ChargingColor = Color.FromArgb(76, 201, 76);
-    private static readonly Color ChargingColorLightTheme = Color.FromArgb(23, 125, 45);
-    private static readonly Color LowColor = Color.FromArgb(255, 99, 105);
-    private static readonly Color LowColorLightTheme = Color.FromArgb(196, 43, 28);
-
-    private (TrayIconState State, int SizePx, bool LightTheme)? _lastKey;
-    private (TrayIconState State, int SizePx, bool LightTheme)? _pendingKey;
+    private (TrayIconState State, int SizePx, bool LightTheme, TaskbarStripContrast? Contrast)? _lastKey;
+    private (TrayIconState State, int SizePx, bool LightTheme, TaskbarStripContrast? Contrast)? _pendingKey;
 
     // Handle lifetime lags one generation: H.NotifyIcon swallows Shell_NotifyIcon failures, so either the
     // new or the previous handle may be the stored one. Destroying only the grandparent keeps both alive.
@@ -75,6 +71,9 @@ internal sealed class TrayIconRenderer : IDisposable
     [DllImport("shcore.dll")]
     private static extern int GetDpiForMonitor(nint monitor, int dpiType, out uint dpiX, out uint dpiY);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint CreateIconFromResourceEx(byte[] bits, uint size, bool isIcon, uint version, int width, int height, uint flags);
+
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(nint hIcon);
 
@@ -91,17 +90,17 @@ internal sealed class TrayIconRenderer : IDisposable
 
         state = state with { Percentage = Math.Clamp(state.Percentage, 0, 100) };
         var sizePx = GetTrayIconSizePx();
-        var key = (state, sizePx, IsSystemLightTheme());
+        var key = (state, sizePx, IsSystemLightTheme(), TaskbarStripRenderer.ReadContrast());
         if (!force && _lastKey is { } last && last == key)
         {
             return null;
         }
 
         using var bitmap = state.ShowBattery
-            ? RenderBatteryText(state, sizePx, key.Item3)
+            ? RenderBatteryText(state, sizePx, key.Item3, key.Item4)
             : RenderGearIcon(sizePx);
 
-        var hicon = bitmap.GetHicon();
+        var hicon = CreateHicon(bitmap);
         Icon icon;
         try
         {
@@ -123,6 +122,18 @@ internal sealed class TrayIconRenderer : IDisposable
         _pendingHicon = hicon;
         _pendingKey = key;
         return icon;
+    }
+
+    /// <summary>
+    /// Not <see cref="Bitmap.GetHicon"/>: it multiplies the colors by their alpha and Windows does so once more,
+    /// which darkens every soft edge. White digits look thin on a dark taskbar then.
+    /// </summary>
+    private static nint CreateHicon(Bitmap bitmap)
+    {
+        using var png = new MemoryStream();
+        bitmap.Save(png, ImageFormat.Png);
+        var hicon = CreateIconFromResourceEx(png.ToArray(), (uint)png.Length, isIcon: true, version: 0x00030000, 0, 0, 0);
+        return hicon != 0 ? hicon : throw new Win32Exception();
     }
 
     /// <summary>
@@ -169,69 +180,53 @@ internal sealed class TrayIconRenderer : IDisposable
         _lastKey = null;
     }
 
-    private static Bitmap RenderBatteryText(TrayIconState state, int sizePx, bool lightTheme)
+    private static Bitmap RenderBatteryText(TrayIconState state, int sizePx, bool lightTheme, TaskbarStripContrast? contrast)
     {
         var text = state.HasData ? state.Percentage.ToString(CultureInfo.InvariantCulture) : "–";
-        var color = state switch
+        int? level = state.HasData ? state.Percentage : null;
+        var color = TaskbarStripRenderer.Ink(new(level, state.IsCharging, state.IsLow, state.IsStale, ""), lightTheme, contrast);
+        if (state.IsStale && contrast is null)
         {
-            { HasData: true, IsStale: false, IsCharging: true } => lightTheme ? ChargingColorLightTheme : ChargingColor,
-            { HasData: true, IsLow: true } => lightTheme ? LowColorLightTheme : LowColor,
-            _ => lightTheme ? Color.Black : Color.White,
-        };
-
-        // Fixed em per digit count (tuned offline with HidProbe icon-preview);
-        // a shrink-to-fit loop would make the glyphs pulse at 99 <-> 100.
-        var em = (float)Math.Round(sizePx * (text.Length >= 3 ? 0.56f : 0.86f), 1);
-
-        var big = sizePx * TextScale;
-        using var supersampled = new Bitmap(big, big, PixelFormat.Format32bppArgb);
-        using (var graphics = Graphics.FromImage(supersampled))
-        {
-            graphics.Clear(Color.Transparent);
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-            using var path = new GraphicsPath();
-            using var family = new FontFamily("Segoe UI");
-            using var format = StringFormat.GenericTypographic;
-            path.AddString(text, family, (int)FontStyle.Bold, em * TextScale, PointF.Empty, format);
-
-            // Center the ink box; digits have no descenders, so ink centering equals cap-height centering.
-            var bounds = path.GetBounds();
-            using var move = new Matrix();
-            move.Translate((big - bounds.Width) / 2f - bounds.X, (big - bounds.Height) / 2f - bounds.Y);
-            path.Transform(move);
-
-            // Stroke first, fill on top: the pen straddles the glyph edge, so
-            // the fill covers its inner half and OutlinePx remains outside.
-            using var pen = new Pen(lightTheme ? Color.White : Color.Black, 2f * OutlinePx * TextScale)
-            {
-                LineJoin = LineJoin.Round,
-            };
-            graphics.DrawPath(pen, path);
-
-            using var brush = new SolidBrush(color);
-            graphics.FillPath(brush, path);
+            color = Color.FromArgb(StaleAlpha, color);
         }
+
+        // Every digit gets a cell of whole pixels, so all are equally sharp. Fixed per digit count;
+        // a shrink-to-fit loop would make the glyphs pulse at 99 <-> 100.
+        var em = (text.Length >= 3 ? sizePx * 3 / 8 : sizePx / 2) / DigitWidth;
 
         var bitmap = new Bitmap(sizePx, sizePx, PixelFormat.Format32bppArgb);
         try
         {
             using var graphics = Graphics.FromImage(bitmap);
             graphics.Clear(Color.Transparent);
-            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-            // TileFlipXY keeps the sampler from blending transparent
-            // out-of-bounds pixels into the border (visible edge ring).
-            using var attrs = new ImageAttributes();
-            attrs.SetWrapMode(WrapMode.TileFlipXY);
-            if (state.IsStale)
+            using var family = new FontFamily("Segoe UI Semibold");
+            using var format = StringFormat.GenericTypographic;
+            using var path = new GraphicsPath();
+            var ascent = em * family.GetCellAscent(FontStyle.Regular) / family.GetEmHeight(FontStyle.Regular);
+            var top = MathF.Round((sizePx + (DigitHeight * em)) / 2f) - ascent;
+            var x = -SideBearing * em;
+            foreach (var digit in text)
             {
-                attrs.SetColorMatrix(new ColorMatrix { Matrix33 = StaleOpacity });
+                using var glyph = new GraphicsPath();
+                glyph.AddString(digit.ToString(), family, (int)FontStyle.Regular, em, new PointF(x, top), format);
+                // Every digit starts on a whole pixel and the 1 ends on one: between two pixels its stem would turn gray.
+                var ink = glyph.GetBounds();
+                var edge = digit == '1' ? ink.Right : ink.Left;
+                using var snap = new Matrix(1, 0, 0, 1, MathF.Round(edge) - edge, 0);
+                glyph.Transform(snap);
+                path.AddPath(glyph, connect: false);
+                x += (digit == '1' ? OneWidth : DigitWidth) * em;
             }
 
-            graphics.DrawImage(supersampled, new Rectangle(0, 0, sizePx, sizePx), 0, 0, big, big, GraphicsUnit.Pixel, attrs);
+            var bounds = path.GetBounds();
+            using var center = new Matrix(1, 0, 0, 1, MathF.Round(((sizePx - bounds.Width) / 2f) - bounds.X), 0);
+            path.Transform(center);
+
+            using var brush = new SolidBrush(color);
+            graphics.FillPath(brush, path);
             return bitmap;
         }
         catch

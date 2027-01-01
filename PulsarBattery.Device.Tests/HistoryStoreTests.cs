@@ -67,6 +67,26 @@ public sealed class HistoryStoreTests : IDisposable
         Assert.Equal(loaded.Count, loaded.Distinct().Count());
     }
 
+    [Fact]
+    public async Task ReadingsWithAnEarlierSpellingBelongToTheSameMouse()
+    {
+        const string Earlier = "X2 CrazyLightThe Finals Edition Black (Medium)";
+        const string Today = "X2 CrazyLight The Finals Edition Black (Medium)";
+        var first = Reading(SampleTime, 80) with { Model = Earlier };
+        var second = Reading(SampleTime.AddMinutes(1), 79) with { Model = Earlier };
+        var third = Reading(SampleTime.AddMinutes(2), 78) with { Model = Today };
+        // Both files hold the second reading, one of them already with the name of today.
+        await WriteReadingsAsync(EarlierFilePath, [second, first]);
+        await WriteReadingsAsync(FilePath, [third, second with { Model = Today }]);
+        var store = new HistoryStore(FilePath);
+
+        var loaded = await store.LoadAsync();
+        await store.SaveAsync(loaded);
+
+        Assert.Equal([third, second with { Model = Today }, first with { Model = Today }], loaded);
+        Assert.Equal(loaded, await ReadReadingsAsync(FilePath));
+    }
+
     [Theory]
     [InlineData(1, 7)]
     [InlineData(5, 28)]

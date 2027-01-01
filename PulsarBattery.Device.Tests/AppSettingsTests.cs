@@ -80,6 +80,14 @@ public sealed class AppSettingsTests
     }
 
     [Fact]
+    public void TheTaskbarShowsThePercentageInTheIconUntilTheStripIsChosen()
+    {
+        Assert.True(new AppSettings().ShowBatteryInTray);
+        Assert.False(Parse("""{"ShowBatteryInTray":true}""").UseTaskbarStrip);
+        Assert.True(Parse("""{"UseTaskbarStrip":true}""").UseTaskbarStrip);
+    }
+
+    [Fact]
     public void FieldsMissingFromAnOlderFileGetTheirDefaults()
     {
         var customized = new AppSettings

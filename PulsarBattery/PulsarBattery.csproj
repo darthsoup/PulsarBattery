@@ -39,6 +39,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Collects garbage after 6 MB. The default grows with the processor cache, to 48 MB on some PCs, so the memory use of a resting app climbs for hours.
+         Not in the .NET docs: a runtime that does not know this setting ignores it, and the app only uses more memory. -->
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="6291456" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\PulsarBattery.Device\PulsarBattery.Device.csproj" />
   </ItemGroup>
 

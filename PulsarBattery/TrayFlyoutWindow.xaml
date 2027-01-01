@@ -5,12 +5,9 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:PulsarBattery.Controls">
 
-    <Window.SystemBackdrop>
-        <DesktopAcrylicBackdrop />
-    </Window.SystemBackdrop>
-
-    <!-- Hidden placement: otherwise hovering anywhere shows an accelerator tooltip. -->
-    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
+    <!-- The transparent window itself. Hidden placement: otherwise hovering anywhere shows an accelerator tooltip. -->
+    <Grid x:Name="Root" Background="Transparent" KeyboardAcceleratorPlacementMode="Hidden"
+          TabFocusNavigation="Cycle" XYFocusKeyboardNavigation="Enabled">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="Escape" Invoked="Escape_Invoked" />
             <KeyboardAccelerator Key="F5" Invoked="Refresh_Invoked" />
@@ -21,11 +18,8 @@
                  from the app theme that Application.Resources lookups resolve against. -->
             <Style x:Key="PercentNormalStyle" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="Segoe UI Variable Display" />
-                <Setter Property="FontSize" Value="40" />
+                <Setter Property="FontSize" Value="28" />
                 <Setter Property="FontWeight" Value="SemiBold" />
-                <Setter Property="LineHeight" Value="44" />
-                <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
-                <Setter Property="CharacterSpacing" Value="-20" />
                 <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
             </Style>
@@ -36,131 +30,113 @@
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
 
-            <Style x:Key="EstimateNormalStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
-                <Setter Property="TextWrapping" Value="Wrap" />
+            <Style x:Key="HeadlineNormalStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+                <Setter Property="LineHeight" Value="20" />
+                <Setter Property="MaxLines" Value="2" />
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
             </Style>
-            <Style x:Key="EstimateChargingStyle" TargetType="TextBlock" BasedOn="{StaticResource EstimateNormalStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource PulsarLevelChargingBrush}" />
+            <Style x:Key="HeadlineStaleStyle" TargetType="TextBlock" BasedOn="{StaticResource HeadlineNormalStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
-            <Style x:Key="EstimateLowStyle" TargetType="TextBlock" BasedOn="{StaticResource EstimateNormalStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource PulsarLevelLowBrush}" />
+
+            <Style x:Key="FooterCommandStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+                <Setter Property="TextWrapping" Value="NoWrap" />
             </Style>
-            <Style x:Key="EstimateStaleStyle" TargetType="TextBlock" BasedOn="{StaticResource EstimateNormalStyle}">
+            <Style x:Key="FooterAgeStyle" TargetType="TextBlock" BasedOn="{StaticResource FooterCommandStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
         </Grid.Resources>
 
-        <StackPanel x:Name="Panel" VerticalAlignment="Top" Padding="8" Spacing="4">
-            <StackPanel.RenderTransform>
-                <TranslateTransform x:Name="PanelOffset" />
-            </StackPanel.RenderTransform>
+        <!-- The visible flyout. The margin is the gap to taskbar and screen edge, and the room of the shadow. -->
+        <Grid x:Name="Surface" Width="360" Margin="12" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+              CornerRadius="8" BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}">
+            <Grid.Shadow>
+                <ThemeShadow />
+            </Grid.Shadow>
 
-            <Border Style="{StaticResource PulsarCardStyle}" Padding="16">
-                <StackPanel Spacing="12">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+            <SystemBackdropElement CornerRadius="7">
+                <SystemBackdropElement.SystemBackdrop>
+                    <controls:PanelAcrylicBackdrop />
+                </SystemBackdropElement.SystemBackdrop>
+            </SystemBackdropElement>
 
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="ModelText"
-                                       Style="{ThemeResource BodyStrongTextBlockStyle}"
-                                       TextTrimming="CharacterEllipsis"
-                                       TextWrapping="NoWrap" />
-                            <TextBlock x:Name="ConnectionStatus"
-                                       Style="{ThemeResource CaptionTextBlockStyle}"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
-
-                        <Button x:Name="RefreshButton"
-                                Grid.Column="1"
-                                Width="32"
-                                Height="32"
-                                Margin="0,-4,-4,0"
-                                Padding="0"
-                                VerticalAlignment="Top"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Click="Refresh_Click">
-                            <Grid>
-                                <FontIcon x:Name="RefreshIcon" Glyph="&#xE72C;" FontSize="16"
-                                          AutomationProperties.AccessibilityView="Raw" />
-                                <ProgressRing x:Name="RefreshRing"
-                                              Width="16" Height="16" MinWidth="16" MinHeight="16" IsActive="False"
-                                              AutomationProperties.AccessibilityView="Raw" />
-                            </Grid>
-                        </Button>
-                    </Grid>
-
-                    <Grid ColumnSpacing="16">
+            <ScrollViewer x:Name="Scroller" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="Panel">
+                    <!-- As high as the four lines of a known mouse need, also without them.
+                         Opens the app for the pointer alone: keyboard and screen readers have the button, and a highlight would be too loud. -->
+                    <Grid Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}" CornerRadius="7,7,0,0" MinHeight="120" Padding="16" ColumnSpacing="12"
+                          Tag="open" Tapped="Card_Tapped">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
 
-                        <controls:BatteryRing x:Name="Ring" Width="104" Height="104" LevelAnimated="Ring_LevelAnimated" />
+                        <!-- The circle is 228/248 of the control: the margin puts its edge, not that of the control, on the 16.
+                             A pulse grows by 4 and so keeps 8 to the text and 12 to the left edge. -->
+                        <controls:BatteryRing x:Name="Ring" Width="78" Height="78" Margin="-3" VerticalAlignment="Center"
+                                              PulseReach="1.1" LevelAnimated="Ring_LevelAnimated" />
 
-                        <StackPanel x:Name="LevelPanel" Grid.Column="1" VerticalAlignment="Center">
-                            <TextBlock x:Name="PercentText" Margin="-2,0,0,0" />
-                            <Grid>
+                        <StackPanel Grid.Column="1" Margin="0,-1,0,1" VerticalAlignment="Center">
+                            <!-- Only the name may be cut: one line more would change the height with the mouse. -->
+                            <TextBlock x:Name="ModelText" Margin="0,0,0,2" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="NoWrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Grid Margin="-1,0,0,-1">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <FontIcon x:Name="ChargingGlyph" Glyph="&#xE945;" FontSize="14"
-                                          Margin="0,3,4,0" VerticalAlignment="Top"
-                                          Foreground="{ThemeResource PulsarLevelChargingBrush}"
-                                          AutomationProperties.AccessibilityView="Raw" />
-                                <TextBlock x:Name="EstimateLabel" Grid.Column="1" />
+                                <TextBlock x:Name="PercentText" />
+                                <!-- Solid like the bolt of the taskbar strip; the icon font only has an outline. -->
+                                <Path x:Name="Bolt" Grid.Column="1" Height="16" Margin="8,3,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      Stretch="Uniform" Fill="{ThemeResource PulsarLevelChargingBrush}"
+                                      Data="M2,0 6,0 4.6,3.6 7,3.6 1.6,10 2.6,5.8 0,5.8Z" />
+                                <!-- The margin puts it on the baseline of the number, whose name already says it. -->
+                                <TextBlock x:Name="LowText" Grid.Column="1" Margin="8,0,0,5" VerticalAlignment="Bottom"
+                                           AutomationProperties.AccessibilityView="Raw"
+                                           Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource PulsarLevelLowBrush}" />
                             </Grid>
-                            <TextBlock x:Name="UpdatedLabel"
-                                       Style="{ThemeResource CaptionTextBlockStyle}"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       TextWrapping="Wrap"
-                                       Margin="0,2,0,0" />
-                        </StackPanel>
-
-                        <StackPanel x:Name="SearchPanel" Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                            <TextBlock x:Name="SearchTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                            <controls:TranslatedTextBlock x:Name="SearchHint"
-                                                          Text="Switch the mouse on and move it once."
-                                                          TextStyle="{ThemeResource CaptionTextBlockStyle}"
-                                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                          TextWrapping="Wrap" />
+                            <TextBlock x:Name="HeadlineText" />
+                            <TextBlock x:Name="DetailText"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                     </Grid>
-                </StackPanel>
-            </Border>
 
-            <!-- A ListView gives menu behaviour for free: one tab stop, arrow keys, Home/End and Enter. -->
-            <ListView x:Name="Commands"
-                      SelectionMode="None"
-                      IsItemClickEnabled="True"
-                      ItemClick="Commands_ItemClick"
-                      ScrollViewer.VerticalScrollMode="Disabled"
-                      ScrollViewer.VerticalScrollBarVisibility="Disabled">
-                <ListView.ItemContainerTransitions>
-                    <TransitionCollection />
-                </ListView.ItemContainerTransitions>
-                <ListView.ItemContainerStyle>
-                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                        <Setter Property="MinHeight" Value="36" />
-                        <Setter Property="Padding" Value="12,0" />
-                    </Style>
-                </ListView.ItemContainerStyle>
+                    <Grid x:Name="Footer" MinHeight="48" Padding="8,0" ColumnSpacing="4" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MinWidth="32" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                <StackPanel Tag="open" Orientation="Horizontal" Spacing="12">
-                    <FontIcon Glyph="&#xE8A7;" FontSize="16" />
-                    <controls:TranslatedTextBlock Text="Open Pulsar Battery" VerticalAlignment="Center" />
+                        <Button x:Name="RefreshButton" HorizontalAlignment="Left" MinWidth="32" MinHeight="32" Margin="0,4" Padding="7,0"
+                                Style="{StaticResource SubtleButtonStyle}" AutomationProperties.AcceleratorKey="F5" Click="Refresh_Click">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon x:Name="RefreshIcon" Glyph="&#xE72C;" FontSize="16" IsTextScaleFactorEnabled="False"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <ProgressRing x:Name="RefreshRing"
+                                              Width="16" Height="16" MinWidth="16" MinHeight="16" IsActive="False"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock x:Name="UpdatedLabel" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center"
+                                           AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                        </Button>
+
+                        <Button x:Name="OpenButton" Grid.Column="1" MinHeight="32" Margin="0,4" Padding="7,0" FontSize="12"
+                                Style="{StaticResource SubtleButtonStyle}" Tag="open" Click="Command_Click" />
+
+                        <Button x:Name="SettingsButton" Grid.Column="2" Width="32" Height="32" Padding="0"
+                                Style="{StaticResource SubtleButtonStyle}" Tag="settings" Click="Command_Click">
+                            <FontIcon Glyph="&#xE713;" FontSize="16" IsTextScaleFactorEnabled="False" />
+                        </Button>
+                    </Grid>
                 </StackPanel>
-                <StackPanel Tag="exit" Orientation="Horizontal" Spacing="12">
-                    <FontIcon Glyph="&#xE7E8;" FontSize="16" />
-                    <controls:TranslatedTextBlock Text="Exit" VerticalAlignment="Center" />
-                </StackPanel>
-            </ListView>
-        </StackPanel>
+            </ScrollViewer>
+        </Grid>
     </Grid>
 </Window>

@@ -11,17 +11,17 @@
         <Grid.Resources>
             <!-- Scale, rotation and opacity run on the compositor and cost no UI-thread frames. -->
             <Storyboard x:Name="PulseStoryboard">
-                <DoubleAnimation Storyboard.TargetName="PulseScale" Storyboard.TargetProperty="ScaleX" From="1" To="1.24" Duration="0:0:1.6">
+                <DoubleAnimation x:Name="PulseGrowthX" Storyboard.TargetName="PulseScale" Storyboard.TargetProperty="ScaleX" From="1" To="1.24" Duration="0:0:1.6">
                     <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
                 </DoubleAnimation>
-                <DoubleAnimation Storyboard.TargetName="PulseScale" Storyboard.TargetProperty="ScaleY" From="1" To="1.24" Duration="0:0:1.6">
+                <DoubleAnimation x:Name="PulseGrowthY" Storyboard.TargetName="PulseScale" Storyboard.TargetProperty="ScaleY" From="1" To="1.24" Duration="0:0:1.6">
                     <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
                 </DoubleAnimation>
                 <DoubleAnimation Storyboard.TargetName="PulseWave" Storyboard.TargetProperty="Opacity" From="0.7" To="0" Duration="0:0:1.6" />
-                <DoubleAnimation Storyboard.TargetName="EchoScale" Storyboard.TargetProperty="ScaleX" BeginTime="0:0:0.22" From="1" To="1.16" Duration="0:0:1.6">
+                <DoubleAnimation x:Name="EchoGrowthX" Storyboard.TargetName="EchoScale" Storyboard.TargetProperty="ScaleX" BeginTime="0:0:0.22" From="1" To="1.16" Duration="0:0:1.6">
                     <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
                 </DoubleAnimation>
-                <DoubleAnimation Storyboard.TargetName="EchoScale" Storyboard.TargetProperty="ScaleY" BeginTime="0:0:0.22" From="1" To="1.16" Duration="0:0:1.6">
+                <DoubleAnimation x:Name="EchoGrowthY" Storyboard.TargetName="EchoScale" Storyboard.TargetProperty="ScaleY" BeginTime="0:0:0.22" From="1" To="1.16" Duration="0:0:1.6">
                     <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
                 </DoubleAnimation>
                 <DoubleAnimation Storyboard.TargetName="EchoWave" Storyboard.TargetProperty="Opacity" BeginTime="0:0:0.22" From="0.4" To="0" Duration="0:0:1.6" />
@@ -130,10 +130,10 @@
                 </Grid>
 
                 <Grid x:Name="DeviceHost" Width="196" Height="196">
-                    <Grid.OpacityTransition><ScalarTransition Duration="0:0:0.3" /></Grid.OpacityTransition>
+                    <Grid.OpacityTransition><ScalarTransition /></Grid.OpacityTransition>
                     <FontIcon x:Name="DeviceGlyph" Glyph="&#xE962;" FontSize="72"
                               Foreground="{ThemeResource TextFillColorSecondaryBrush}">
-                        <FontIcon.OpacityTransition><ScalarTransition Duration="0:0:0.45" /></FontIcon.OpacityTransition>
+                        <FontIcon.OpacityTransition><ScalarTransition /></FontIcon.OpacityTransition>
                     </FontIcon>
                     <!-- Two layers take turns, so the picture on show stays until the next one has faded in. -->
                     <Ellipse x:Name="FirstPicture" Opacity="0">

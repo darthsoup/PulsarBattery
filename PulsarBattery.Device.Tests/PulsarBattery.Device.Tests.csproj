@@ -48,12 +48,15 @@
     <Compile Include="..\PulsarBattery\Services\DeviceImageService.cs" Link="App\DeviceImageService.cs" />
     <Compile Include="..\PulsarBattery\Insights\*.cs" Link="App\%(Filename)%(Extension)" />
     <Compile Include="..\PulsarBattery\Models\BatteryReading.cs" Link="App\BatteryReading.cs" />
+    <Compile Include="..\PulsarBattery\Models\ModelName.cs" Link="App\ModelName.cs" />
     <Compile Include="..\PulsarBattery\ViewModels\MainViewModel.MouseSettings.cs" Link="App\MainViewModel.MouseSettings.cs" />
     <Compile Include="..\PulsarBattery\Tools\LocalizationService.cs" Link="App\LocalizationService.cs" />
     <Compile Include="..\PulsarBattery\Tools\JsonContext.cs" Link="App\JsonContext.cs" />
     <Compile Include="..\PulsarBattery\Tools\Log.cs" Link="App\Log.cs" />
     <Compile Include="..\PulsarBattery\Tools\Loc.cs" Link="App\Loc.cs" />
     <Compile Include="..\PulsarBattery\Tools\WindowBounds.cs" Link="App\WindowBounds.cs" />
+    <Compile Include="..\PulsarBattery\Tools\FlyoutBounds.cs" Link="App\FlyoutBounds.cs" />
+    <Compile Include="..\PulsarBattery\Tools\FlyoutClick.cs" Link="App\FlyoutClick.cs" />
   </ItemGroup>
 
   <ItemGroup>

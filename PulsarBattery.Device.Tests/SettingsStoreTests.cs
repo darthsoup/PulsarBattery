@@ -42,6 +42,17 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AClosedNoticeStaysClosedForAMouseWithAnEarlierSpelling()
+    {
+        Directory.CreateDirectory(_directory);
+        await File.WriteAllTextAsync(FilePath, """{"UntestedNoticeClosedFor":"X2 CrazyLight Medium(White)"}""");
+
+        var settings = Assert.IsType<AppSettings>(await new SettingsStore(FilePath).TryLoadAsync());
+
+        Assert.Equal("X2 CrazyLight Medium (White)", settings.UntestedNoticeClosedFor);
+    }
+
+    [Fact]
     public async Task WindowPlacementSurvivesReload()
     {
         var settings = new AppSettings { Window = new WindowPlacement(-1500, 40, 1680, 1200, IsMaximized: true, Dpi: 144) };

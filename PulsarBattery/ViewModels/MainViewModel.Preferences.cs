@@ -174,30 +174,31 @@ public sealed partial class MainViewModel
         }
     }
 
-    public bool ShowBatteryInTray
+    /// <summary>What the taskbar shows: 0 the logo, 1 the percentage in the icon, 2 the strip.</summary>
+    public int TaskbarDisplay
     {
-        get => _showBatteryInTray;
+        get => _useTaskbarStrip ? 2 : _showBatteryInTray ? 1 : 0;
         set
         {
-            if (SetProperty(ref _showBatteryInTray, value))
+            if (value == TaskbarDisplay || value is < 0 or > 2)
             {
-                AppSettingsService.Update(settings => settings with { ShowBatteryInTray = value });
-                NotifyTrayProperties();
+                return;
             }
+
+            _useTaskbarStrip = value == 2;
+            _showBatteryInTray = value == 2 ? _showBatteryInTray : value == 1;
+            AppSettingsService.Update(settings => settings with
+            {
+                ShowBatteryInTray = _showBatteryInTray,
+                UseTaskbarStrip = _useTaskbarStrip,
+            });
+            OnPropertyChanged(nameof(TaskbarDisplay));
+            OnPropertyChanged(nameof(UseTaskbarStrip));
+            NotifyTrayProperties();
         }
     }
 
-    public bool UseTaskbarStrip
-    {
-        get => _useTaskbarStrip;
-        set
-        {
-            if (SetProperty(ref _useTaskbarStrip, value))
-            {
-                AppSettingsService.Update(settings => settings with { UseTaskbarStrip = value });
-            }
-        }
-    }
+    public bool UseTaskbarStrip => _useTaskbarStrip;
 
     /// <summary>Falls back to the real state when Windows rejects the change, so callers compare after setting.</summary>
     public bool StartWithWindows

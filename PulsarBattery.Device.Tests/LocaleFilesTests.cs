@@ -42,6 +42,27 @@ public sealed partial class LocaleFilesTests
         Assert.All(German, text => Assert.DoesNotMatch(@"(?<!\u00A0)%", text.Value));
     }
 
+    // The tray menu runs an entry by the first letter of its text.
+    [Fact]
+    public void EntriesOfTheTrayMenuBeginWithDifferentLetters()
+    {
+        string[] entries = ["Open Pulsar Battery", "Refresh battery status", "Settings", "Exit"];
+
+        Assert.All([English, German], texts =>
+            Assert.Equal(entries.Length, texts.Where(text => entries.Contains(text.Key)).Select(text => text.Value[0]).Distinct().Count()));
+    }
+
+    // "Updating..." takes the place of the age in the tray flyout, and the button around it must not grow.
+    [Fact]
+    public void UpdatingIsShorterThanTheShortestAge()
+    {
+        Assert.All([English, German], texts =>
+        {
+            var byKey = texts.ToDictionary(text => text.Key, text => text.Value);
+            Assert.InRange(byKey["Updating..."].Length, 1, byKey["Updated {0}"].Replace("{0}", byKey["just now"]).Length - 1);
+        });
+    }
+
     private static List<string> Placeholders(string text) =>
         PlaceholderPattern().Matches(text).Select(match => match.Value).Order(StringComparer.Ordinal).ToList();
 

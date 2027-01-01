@@ -1,4 +1,3 @@
-using PulsarBattery.Tools;
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -7,80 +6,177 @@ using System.Drawing.Text;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Windows.UI.ViewManagement;
 
 namespace PulsarBattery.Services;
 
 /// <param name="Percentage">Null until the first reading.</param>
 /// <param name="IsStale">The device is unreachable and Percentage is the last known value.</param>
+/// <param name="Title">One fact per line, as in the tooltip of the tray icon.</param>
 internal sealed record TaskbarStripState(int? Percentage, bool IsCharging, bool IsLow, bool IsStale, string Title);
+
+/// <summary>What pointer and flyout make of the strip, with the states of the clock and Quick Settings.</summary>
+internal enum TaskbarStripPointer
+{
+    Rest,
+    Hover,
+    Pressed,
+    Open,
+    OpenHover,
+    OpenPressed,
+}
+
+/// <summary>
+/// The system colors of a contrast theme. Numbers, because two Color values of the same system color stay
+/// equal when the theme changes.
+/// </summary>
+internal readonly record struct TaskbarStripContrast(int Window, int WindowText, int Highlight, int HighlightText, int GrayText);
 
 /// <summary>Draws the strip at its exact physical size, so the shell never rescales it.</summary>
 internal static class TaskbarStripRenderer
 {
     private const string MouseGlyph = "\uE962";
-    private const string BoltGlyph = "\uE945";
-    private static readonly string TextFamily = PickFamily("Segoe UI Variable Text Semibold", "Segoe UI Semibold");
+    private const float BoltWidth = 7;
+
+    // GDI knows no automatic optical size: "Small" is the cut that XAML takes for 12 px.
+    private static readonly string TextFamily = PickFamily("Segoe UI Variable Small", "Segoe UI");
     private static readonly string IconFamily = PickFamily("Segoe Fluent Icons", "Segoe MDL2 Assets");
 
-    /// <returns>A premultiplied bitmap; the caller disposes it.</returns>
-    public static Bitmap Render(TaskbarStripState state, int height, float scale, bool lightTheme, bool hover)
+    /// <summary>The color of the mouse, which the number in the tray icon shares.</summary>
+    public static Color Ink(TaskbarStripState state, bool lightTheme, TaskbarStripContrast? contrast) =>
+        Colors.Choose(state, lightTheme, TaskbarStripPointer.Rest, contrast).Glyph;
+
+    public static TaskbarStripContrast? ReadContrast()
     {
-        using var iconFont = new GdiFont(IconFamily, 18 * scale);
-        using var boltFont = new GdiFont(IconFamily, 12 * scale);
-        using var numberFont = new GdiFont(TextFamily, 17 * scale);
-        using var unitFont = new GdiFont(TextFamily, 12 * scale);
+        try
+        {
+            return new AccessibilitySettings().HighContrast
+                ? new(SystemColors.Window.ToArgb(), SystemColors.WindowText.ToArgb(), SystemColors.Highlight.ToArgb(),
+                    SystemColors.HighlightText.ToArgb(), SystemColors.GrayText.ToArgb())
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
-        var number = state.Percentage?.ToString(CultureInfo.CurrentCulture) ?? "\u2013";
-        var hasUnit = state.Percentage is not null;
-        var showBolt = state.IsCharging && !state.IsStale;
-        int Px(float dip) => (int)MathF.Round(dip * scale);
+    /// <returns>A premultiplied bitmap; the caller disposes it.</returns>
+    public static Bitmap Render(TaskbarStripState state, int height, bool isAtTop, float scale, bool lightTheme, TaskbarStripPointer pointer, TaskbarStripContrast? contrast)
+    {
+        int Px(float dip) => (int)MathF.Floor((dip * scale) + 0.5f);
 
-        var iconX = Px(8);
-        var numberX = iconX + iconFont.Measure(MouseGlyph) + Px(5);
-        // German separates the percent sign with a space.
-        var unitGap = Loc.T("{0}%").Contains('\u00A0') ? 3 : 1;
-        var unitX = numberX + numberFont.Measure(number) + Px(unitGap);
-        var boltX = (hasUnit ? unitX + unitFont.Measure("%") : unitX) + Px(2);
-        var width = (showBolt ? boltX + boltFont.Measure(BoltGlyph) : boltX - Px(2)) + Px(8);
+        // The taskbar of 32 DIP has smaller glyphs and a plate that comes closer to its edges.
+        var isSmall = height < 40 * scale;
+        var glyphSize = isSmall ? 12f : 16f;
+        using var iconFont = new GdiFont(IconFamily, glyphSize * scale);
+        using var textFont = new GdiFont(TextFamily, 12 * scale);
 
+        var hasLevel = state.Percentage is not null;
+        var hasBolt = hasLevel && state.IsCharging && !state.IsStale;
+        // The mouse fills the em from 2/16 to 13/16. Padding and gap count from its ink, as at the battery of Windows.
+        var iconX = Px(8 - (glyphSize * 2 / 16));
+        // Not the 3 of Windows: the mouse is taller than its battery and would seem to stick to the digit.
+        // Counted from where the mouse really lands and rounded up, or the roundings can take a part of the gap.
+        var textX = iconX + (int)MathF.Ceiling(((glyphSize * 13 / 16) + 5) * scale);
+        // All digits but 1 are equally wide, so nothing moves while the level counts from 99 to 10.
+        var textEnd = textX + textFont.Measure(state.Percentage switch { >= 100 => "100%", < 10 => "0%", _ => "00%" });
+        // One less than beside the mouse: the bolt is slanted, so the same gap would look wider.
+        var boltX = textEnd + Px(4);
+        // Without a level there is only the mouse, in a cell as wide as the one of a tray icon.
+        var width = !hasLevel ? Px(isSmall ? 28 : 32) : (hasBolt ? boltX + Px(BoltWidth) : textEnd) + Px(8);
+        var glyphX = hasLevel ? iconX : (int)MathF.Round((width / 2f) - (glyphSize * scale * 7.5f / 16));
+
+        var colors = Colors.Choose(state, lightTheme, pointer, contrast);
         var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(bitmap))
         {
-            // Fully transparent layered pixels let clicks through to the taskbar, so keep alpha at 1.
-            g.Clear(Color.FromArgb(1, 128, 128, 128));
-            if (hover)
+            // Alpha 1 takes the clicks for the whole cell. The rows towards the desktop stay open: an auto-hidden taskbar
+            // leaves them on the screen and opens only when the pointer hits its own window.
+            using var hit = new SolidBrush(Color.FromArgb(1, 128, 128, 128));
+            g.FillRectangle(hit, 0, isAtTop ? 0 : Px(2), width, height - Px(2));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            if (pointer != TaskbarStripPointer.Rest)
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                using var path = RoundedRectangle(0, 4 * scale, width, height - (8 * scale), 4 * scale);
-                using var fill = new SolidBrush(lightTheme ? Color.FromArgb(160, 255, 255, 255) : Color.FromArgb(22, 255, 255, 255));
-                g.FillPath(fill, path);
+                DrawPlate(g, colors, Px(isSmall ? 2 : 4), width, height, scale);
+            }
+
+            if (hasBolt)
+            {
+                DrawBolt(g, colors.Bolt, boltX, height / 2f, scale);
             }
         }
 
-        var dim = state.IsStale || !hasUnit;
-        // The colors of PulsarLevelLowBrush and PulsarLevelChargingBrush in App.xaml.
-        var foreground = lightTheme ? Color.FromArgb(dim ? 125 : 228, 0, 0, 0) : Color.FromArgb(dim ? 140 : 255, 255, 255, 255);
-        var secondary = lightTheme ? Color.FromArgb(dim ? 110 : 158, 0, 0, 0) : Color.FromArgb(dim ? 110 : 200, 255, 255, 255);
-        var low = lightTheme ? Color.FromArgb(196, 43, 28) : Color.FromArgb(255, 153, 164);
-        var good = lightTheme ? Color.FromArgb(15, 123, 15) : Color.FromArgb(108, 203, 95);
-        var isLow = state.IsLow && !dim;
-
-        // Both text sizes share one baseline; Segoe UI digits are 0.7 em tall.
-        var baseline = (int)MathF.Round((height / 2f) + (17 * scale * 0.35f));
-        DrawText(bitmap, MouseGlyph, iconFont, foreground, iconX, (height - iconFont.Height) / 2);
-        DrawText(bitmap, number, numberFont, isLow ? low : foreground, numberX, baseline - numberFont.Ascent);
-        if (hasUnit)
+        DrawText(bitmap, MouseGlyph, iconFont, colors.Glyph, glyphX, (height - iconFont.Height) / 2);
+        if (state.Percentage is { } level)
         {
-            DrawText(bitmap, "%", unitFont, isLow ? low : secondary, unitX, baseline - unitFont.Ascent);
-        }
-
-        if (showBolt)
-        {
-            DrawText(bitmap, BoltGlyph, boltFont, good, boltX, (height - boltFont.Height) / 2);
+            // As Windows writes its own battery here: no space in any language, the baseline 4 DIP below the middle.
+            var baseline = (int)MathF.Round((height / 2f) + (4 * scale));
+            DrawText(bitmap, $"{level.ToString(CultureInfo.CurrentCulture)}%", textFont, colors.Text, textX, baseline - textFont.Ascent);
         }
 
         return bitmap;
+    }
+
+    /// <summary>The plate of clock and Quick Settings: a fill inside a line that is brighter or darker on its lit edge.</summary>
+    private static void DrawPlate(Graphics g, Colors colors, int inset, int width, int height, float scale)
+    {
+        var line = Math.Max(1, (int)(scale + 0.5f));
+        var radius = 4 * scale;
+        var tall = height - (2 * inset);
+        using var inner = RoundedRectangle(line, inset + line, width - (2 * line), tall - (2 * line), radius - line);
+        using var fill = new SolidBrush(colors.Fill);
+        g.FillPath(fill, inner);
+
+        using var ring = RoundedRectangle(0, inset, width, tall, radius);
+        ring.AddPath(inner, false);
+        // One more pixel on both ends, because GDI+ repeats a gradient from its last line on.
+        using var brush = new LinearGradientBrush(new Rectangle(0, inset - 1, width, tall + 2), colors.EdgeTop, colors.EdgeBottom, LinearGradientMode.Vertical);
+        float At(float dip) => (1 + (dip * scale)) / (tall + 2);
+        brush.InterpolationColors = colors.IsLitFromBelow
+            ? new ColorBlend { Colors = [colors.EdgeTop, colors.EdgeTop, colors.EdgeBottom, colors.EdgeBottom], Positions = [0, 1 - At(3), 1 - At(1), 1] }
+            : new ColorBlend { Colors = [colors.EdgeTop, colors.EdgeTop, colors.EdgeBottom, colors.EdgeBottom], Positions = [0, At(1), At(3), 1] };
+        g.FillPath(brush, ring);
+    }
+
+    /// <summary>Solid, because the outlined one of the icon font falls apart at this size.</summary>
+    private static void DrawBolt(Graphics g, Color color, int x, float middle, float scale)
+    {
+        PointF At(float right, float down) => new(x + (right * scale), middle + ((down - 5) * scale));
+        using var brush = new SolidBrush(color);
+        g.FillPolygon(brush, [At(2, 0), At(6, 0), At(4.6f, 3.6f), At(7, 3.6f), At(1.6f, 10), At(2.6f, 5.8f), At(0, 5.8f)]);
+    }
+
+    private readonly record struct Colors(Color Text, Color Glyph, Color Bolt, Color Fill, Color EdgeTop, Color EdgeBottom, bool IsLitFromBelow)
+    {
+        /// <summary>The values of the taskbar's own XAML, except for low: its dark red is too weak for a number.</summary>
+        public static Colors Choose(TaskbarStripState state, bool lightTheme, TaskbarStripPointer pointer, TaskbarStripContrast? contrast)
+        {
+            var isDim = state.IsStale || state.Percentage is null;
+            if (contrast is { } system)
+            {
+                var ink = Color.FromArgb(pointer != TaskbarStripPointer.Rest ? system.Highlight : isDim ? system.GrayText : system.WindowText);
+                var plate = Color.FromArgb(pointer is TaskbarStripPointer.Hover or TaskbarStripPointer.OpenHover ? system.HighlightText : system.Window);
+                var line = Color.FromArgb(system.Highlight);
+                return new(ink, state.IsLow && !isDim ? line : ink, ink, plate, line, line, false);
+            }
+
+            Color Ink(int dark, int light) => lightTheme ? Color.FromArgb(light, 0, 0, 0) : Color.FromArgb(dark, 255, 255, 255);
+            Color Plate(int dark, int light) => Color.FromArgb(lightTheme ? light : dark, 255, 255, 255);
+            var isPressed = pointer is TaskbarStripPointer.Pressed or TaskbarStripPointer.OpenPressed;
+            var low = lightTheme ? Color.FromArgb(0xC4, 0x2B, 0x1C) : Color.FromArgb(0xFF, 0x99, 0xA4);
+            var charging = lightTheme ? Color.FromArgb(0x10, 0x7C, 0x10) : Color.FromArgb(0x9F, 0xD8, 0x9F);
+            var text = isDim ? Ink(0x87, 0x9E) : state.IsLow ? low : isPressed ? Ink(0xC5, 0x9E) : Ink(0xFF, 0xE4);
+            var (fill, edge, faded) = pointer switch
+            {
+                TaskbarStripPointer.Pressed => (Plate(0x0A, 0x4C), Ink(0x1A, 0x0F), Ink(0x0F, 0x05)),
+                TaskbarStripPointer.OpenHover => (Plate(0x15, 0xB3), Ink(0x20, 0x17), Ink(0x15, 0x07)),
+                TaskbarStripPointer.OpenPressed => (Plate(0x0A, 0x4C), Ink(0x0A, 0x05), Ink(0x0A, 0x05)),
+                _ => (Plate(0x0F, 0x80), Ink(0x1A, 0x0F), Ink(0x0F, 0x05)),
+            };
+            return new(text, state.IsCharging && !isDim ? charging : text, charging, fill, lightTheme ? faded : edge, lightTheme ? edge : faded, lightTheme);
+        }
     }
 
     /// <summary>
@@ -111,9 +207,12 @@ internal static class TaskbarStripRenderer
 
         var targetData = target.LockBits(bounds, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
         Marshal.Copy(targetData.Scan0, pixels, 0, pixels.Length);
+        // GDI brightens the edges for white on black, so light text is heavier than the clock and dark text looks semibold.
+        // With 1.4 the digits have as much ink as the same ones in the clock of Windows 11 at 100 %.
+        var gamma = color.GetBrightness() < 0.5f ? 2.4f : 1.4f;
         for (var i = 0; i < pixels.Length; i++)
         {
-            var alpha = (coverage[i] & 0xFF) * color.A / 255;
+            var alpha = (int)MathF.Round(MathF.Pow((coverage[i] & 0xFF) / 255f, gamma) * color.A);
             if (alpha == 0)
             {
                 continue;

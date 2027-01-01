@@ -167,7 +167,7 @@ internal sealed partial class WindowPlacementKeeper : IDisposable
         _minimumSizeDpi = dpi;
     }
 
-    private static int GetDpi(DisplayArea display)
+    internal static int GetDpi(DisplayArea display)
     {
         const int EffectiveDpi = 0;
         var monitor = Win32Interop.GetMonitorFromDisplayId(display.DisplayId);

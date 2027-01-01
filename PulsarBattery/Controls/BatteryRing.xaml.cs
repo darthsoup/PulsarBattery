@@ -81,7 +81,21 @@ public sealed partial class BatteryRing : UserControl
         set => SetValue(DeviceImageProperty, value);
     }
 
+    /// <summary>How far a pulse grows, as a multiple of the ring. Close to a text or an edge it must end earlier.</summary>
+    public double PulseReach
+    {
+        get => PulseGrowthX.To ?? 1;
+        set
+        {
+            PulseGrowthX.To = PulseGrowthY.To = value;
+            EchoGrowthX.To = EchoGrowthY.To = 1 + ((value - 1) * 2 / 3);
+        }
+    }
+
     private bool CanAnimate => IsLoaded && Motion.IsEnabled && XamlRoot?.IsHostVisible == true;
+
+    // What changed before anybody can see it is there at once, so that a window opens with a finished picture.
+    private TimeSpan FadeTime(int milliseconds) => TimeSpan.FromMilliseconds(CanAnimate ? milliseconds : 0);
 
     public void Pulse()
     {
@@ -90,6 +104,9 @@ public sealed partial class BatteryRing : UserControl
             PulseStoryboard.Begin();
         }
     }
+
+    /// <summary>Shows the level at once; for a window that opens with a finished picture.</summary>
+    public void Settle() => _level.JumpTo(Level);
 
     // The page around the ring states the level in text; a second announcement would only repeat it.
     protected override AutomationPeer? OnCreateAutomationPeer() => null;
@@ -151,10 +168,10 @@ public sealed partial class BatteryRing : UserControl
             ? (ring.FirstPicture, ring.FirstBrush, ring.SecondPicture)
             : (ring.SecondPicture, ring.SecondBrush, ring.FirstPicture);
         brush.ImageSource = image;
-        next.OpacityTransition.Duration = TimeSpan.FromMilliseconds(450);
+        next.OpacityTransition.Duration = ring.DeviceGlyph.OpacityTransition.Duration = ring.FadeTime(450);
         next.Opacity = image is null ? 0 : 1;
         // Slower, because the next picture is only drawn once it has been decoded.
-        former.OpacityTransition.Duration = TimeSpan.FromMilliseconds(900);
+        former.OpacityTransition.Duration = ring.FadeTime(900);
         former.Opacity = 0;
         ring.DeviceGlyph.Opacity = image is null ? 1 : 0;
     }
@@ -171,6 +188,7 @@ public sealed partial class BatteryRing : UserControl
 
         VisualStateManager.GoToState(this, level, useTransitions);
         // A setter in the visual state would stay in force after it, because of the OpacityTransition.
+        DeviceHost.OpacityTransition.Duration = FadeTime(300);
         DeviceHost.Opacity = State == BatteryRingState.Stale ? 0.55 : 1;
         ApplyContinuousMotion();
     }
